@@ -100,3 +100,5 @@ The committed migrations define singleton owner/store records, foundational cata
 - Receipt numbers are generated uniquely; sale and payment commands require idempotency keys. Paid and outstanding amounts are derived from recorded payments rather than stored as mutable balances.
 - Partial and unpaid sales are supported; unpaid amounts are represented as the outstanding balance. Initial payment methods: cash, card, bank, mobile and other.
 - Implementation is committed but not yet build-tested, integration-tested, migrated against a live database, or deployed. Production readiness is not claimed.
+
+- Added `POST /api/v1/sales/:id/payments` to receive later customer settlements against outstanding sale balances. The route locks the sale row, calculates the remaining balance from payment records, rejects overpayment and non-posted sales, records the payment and audit event atomically, and enforces an idempotency key.
