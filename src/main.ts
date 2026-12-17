@@ -1,5 +1,6 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
+import { pool } from "./db/pool.js";
 
 const app = Fastify({
   logger: {
@@ -15,15 +16,20 @@ await app.register(cors, {
 app.get("/health", async () => ({
   status: "ok",
   service: "super-store-api",
-  version: "0.1.0",
+  version: "0.2.0",
 }));
 
 app.get("/ready", async (_request, reply) => {
-  // Database readiness will be wired after PostgreSQL configuration is added.
-  return reply.code(503).send({
-    status: "not_ready",
-    checks: { database: "not_configured" },
-  });
+  try {
+    await pool.query("SELECT 1");
+    return { status: "ready", checks: { database: "available" } };
+  } catch (error) {
+    app.log.error({ err: error }, "Database readiness check failed");
+    return reply.code(503).send({
+      status: "not_ready",
+      checks: { database: "unavailable" },
+    });
+  }
 });
 
 const port = Number(process.env.PORT ?? 3000);
@@ -35,3 +41,12 @@ try {
   app.log.error(error);
   process.exit(1);
 }
+
+const shutdown = async (signal: string): Promise<void> => {
+  app.log.info({ signal }, "Shutting down");
+  await app.close();
+  await pool.end();
+  process.exit(0);
+};
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
