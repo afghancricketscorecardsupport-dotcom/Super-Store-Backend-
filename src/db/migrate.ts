@@ -9,6 +9,13 @@ CREATE TABLE IF NOT EXISTS owner_account (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS owner_sessions (
+  token_hash char(64) PRIMARY KEY,
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS owner_sessions_expires_idx ON owner_sessions(expires_at);
+
 CREATE TABLE IF NOT EXISTS store_settings (
   id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   store_name text NOT NULL DEFAULT 'Super Store',
