@@ -1,0 +1,152 @@
+import { pool } from "./pool.js";
+
+const migration = `
+CREATE TABLE IF NOT EXISTS owner_account (
+  id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  email text NOT NULL UNIQUE,
+  password_hash text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS store_settings (
+  id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  store_name text NOT NULL DEFAULT 'Super Store',
+  base_currency char(3) NOT NULL DEFAULT 'AFN',
+  locale text NOT NULL DEFAULT 'ps-AF',
+  timezone text NOT NULL DEFAULT 'Asia/Kabul',
+  settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS categories (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  parent_id uuid REFERENCES categories(id),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS products (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  sku text UNIQUE,
+  barcode text UNIQUE,
+  name text NOT NULL,
+  category_id uuid REFERENCES categories(id),
+  unit text NOT NULL DEFAULT 'piece',
+  cost_price numeric(20, 4) NOT NULL DEFAULT 0 CHECK (cost_price >= 0),
+  sale_price numeric(20, 4) NOT NULL DEFAULT 0 CHECK (sale_price >= 0),
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS customers (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  phone text,
+  notes text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS suppliers (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  phone text,
+  notes text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS stock_movements (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id uuid NOT NULL REFERENCES products(id),
+  quantity_delta numeric(20, 4) NOT NULL CHECK (quantity_delta <> 0),
+  unit_cost numeric(20, 4) NOT NULL DEFAULT 0 CHECK (unit_cost >= 0),
+  reason text NOT NULL,
+  reference_id uuid,
+  idempotency_key text UNIQUE,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS stock_movements_product_created_idx
+  ON stock_movements(product_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sales (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  receipt_number text NOT NULL UNIQUE,
+  customer_id uuid REFERENCES customers(id),
+  subtotal numeric(20, 4) NOT NULL CHECK (subtotal >= 0),
+  discount numeric(20, 4) NOT NULL DEFAULT 0 CHECK (discount >= 0),
+  tax numeric(20, 4) NOT NULL DEFAULT 0 CHECK (tax >= 0),
+  total numeric(20, 4) NOT NULL CHECK (total >= 0),
+  status text NOT NULL DEFAULT 'posted' CHECK (status IN ('posted', 'voided')),
+  idempotency_key text NOT NULL UNIQUE,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sale_items (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  sale_id uuid NOT NULL REFERENCES sales(id),
+  product_id uuid NOT NULL REFERENCES products(id),
+  quantity numeric(20, 4) NOT NULL CHECK (quantity > 0),
+  unit_price numeric(20, 4) NOT NULL CHECK (unit_price >= 0),
+  line_total numeric(20, 4) NOT NULL CHECK (line_total >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  sale_id uuid REFERENCES sales(id),
+  amount numeric(20, 4) NOT NULL CHECK (amount > 0),
+  method text NOT NULL,
+  reference text,
+  idempotency_key text NOT NULL UNIQUE,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id bigserial PRIMARY KEY,
+  event_type text NOT NULL,
+  entity_type text NOT NULL,
+  entity_id text,
+  payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+`;
+
+async function run(): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(734921001)");
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version text PRIMARY KEY,
+        applied_at timestamptz NOT NULL DEFAULT now()
+      )
+    `);
+    const version = "0001_initial_foundation";
+    const existing = await client.query(
+      "SELECT 1 FROM schema_migrations WHERE version = $1",
+      [version],
+    );
+    if (existing.rowCount === 0) {
+      await client.query("CREATE EXTENSION IF NOT EXISTS pgcrypto");
+      await client.query(migration);
+      await client.query("INSERT INTO schema_migrations(version) VALUES ($1)", [version]);
+      console.log(`Applied migration: ${version}`);
+    } else {
+      console.log("Database schema is already up to date");
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+    await pool.end();
+  }
+}
+
+run().catch((error: unknown) => {
+  console.error("Database migration failed", error);
+  process.exitCode = 1;
+});
