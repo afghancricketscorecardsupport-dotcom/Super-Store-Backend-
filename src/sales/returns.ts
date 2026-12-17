@@ -112,7 +112,7 @@ export async function registerReturnsRoutes(app: FastifyInstance): Promise<void>
           "SELECT ($1::numeric*$2::numeric)::numeric(20,4)::text AS amount",
           [item.quantity, original.rows[0].unit_price]);
         lines.push({ sale_item_id: item.sale_item_id, product_id: original.rows[0].product_id,
-          quantity: item.quantity as string, unit_price: original.rows[0].unit_price, line_total: line.rows[0].amount });
+          quantity: item.quantity as string, unit_price: original.rows[0].unit_price as string, line_total: line.rows[0].amount as string });
       }
       const returnedValue = await client.query(
         "SELECT COALESCE(SUM(value::numeric),0)::numeric(20,4)::text AS amount FROM unnest($1::text[]) AS value",
