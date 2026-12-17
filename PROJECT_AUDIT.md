@@ -111,3 +111,17 @@ The committed migrations define singleton owner/store records, foundational cata
 - Return posting locks the original sale and sale lines, prevents returning more than the unreturned sold quantity, values returned items using their original sale unit price, and adds returned quantities back through append-only stock movements.
 - Optional refunds are capped by both the returned goods value and net payments received on the original sale. Refund records and audit events are committed atomically with the return.
 - These changes are committed but remain unverified by build, automated integration tests, or live database migration. No production deployment is claimed.
+
+
+## Cash register module added
+
+- Migration `0005_cash_register` creates cash-register sessions and append-only cash entries using PostgreSQL decimal numeric amounts.
+- Owner-authenticated API endpoints:
+  - `GET /api/v1/cash-register/current` — current open session and expected cash.
+  - `GET /api/v1/cash-register/sessions` — recent session history.
+  - `GET /api/v1/cash-register/sessions/:id/entries` — session ledger.
+  - `POST /api/v1/cash-register/open` — open one session with opening float.
+  - `POST /api/v1/cash-register/entries` — record manual cash-in or cash-out.
+  - `POST /api/v1/cash-register/close` — close the session and calculate expected cash and over/short difference.
+- Only one open session is allowed; opening and closing are transactional and idempotency keys are enforced. Important actions write audit events.
+- POS cash payments, sale refunds and expenses are not yet automatically posted into this ledger; integration is a required next step. The module has not yet been build-tested, integration-tested, migrated against a live database, or deployed.
