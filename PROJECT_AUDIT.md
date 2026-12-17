@@ -65,3 +65,16 @@ This is a planning inventory, not an executed schema. Do not add roles, permissi
 
 ## Limitations
 The committed migrations define singleton owner/store records, foundational catalog, stock, sales, payment, audit and owner-session tables. They are not yet applied to a database. Initial owner authentication routes are committed but require CI, security review and integration tests. No business APIs or deployment are claimed complete.
+
+
+## Latest implementation update
+
+- Added owner-authenticated product listing and product creation endpoints:
+  - `GET /api/v1/products?q=`
+  - `POST /api/v1/products`
+- Added stock adjustment endpoint:
+  - `POST /api/v1/products/:id/stock-adjustments`
+- Stock changes are append-only movements, protected by an idempotency key, wrapped in a database transaction and written to the audit log.
+- Product money fields are accepted as decimal strings to avoid binary floating-point input.
+- First-owner setup now requires the `x-owner-setup-secret` header matching `OWNER_SETUP_SECRET`; do not expose this secret in the dashboard or client bundle.
+- These routes and migrations are committed to GitHub. No CI run result was returned for the latest commits, and no live database migration or deployment has been performed.
