@@ -68,9 +68,13 @@ export async function registerReturnsRoutes(app: FastifyInstance): Promise<void>
     try {
       await client.query("BEGIN");
       const previous = await client.query(
-        "SELECT id, return_number, refund_amount::text, created_at FROM sale_returns WHERE idempotency_key=$1",
+        "SELECT id, sale_id, return_number, refund_amount::text, created_at FROM sale_returns WHERE idempotency_key=$1",
         [body.idempotency_key]);
       if (previous.rowCount) {
+        if (previous.rows[0].sale_id !== saleId) {
+          await client.query("ROLLBACK");
+          return reply.code(409).send({ error: "idempotency_conflict" });
+        }
         await client.query("COMMIT");
         return { sale_return: previous.rows[0], duplicate: true };
       }
