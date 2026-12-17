@@ -2,6 +2,7 @@
   "name": "super-store-backend",
   "version": "0.3.0",
   "private": true,
+  "type": "module",
   "license": "UNLICENSED",
   "scripts": {
     "dev": "tsx watch src/main.ts",
