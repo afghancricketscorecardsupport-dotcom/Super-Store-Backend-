@@ -196,6 +196,23 @@ async function run(): Promise<void> {
         `,
       },
       {
+        version: "0006_expenses",
+        sql: `
+          CREATE TABLE IF NOT EXISTS expenses (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            description text NOT NULL CHECK (length(trim(description)) BETWEEN 1 AND 240),
+            category text NOT NULL DEFAULT 'general' CHECK (length(category) BETWEEN 1 AND 80),
+            amount numeric(20,4) NOT NULL CHECK (amount > 0),
+            payment_method text NOT NULL CHECK (payment_method IN ('cash','card','bank','mobile','other')),
+            reference text,
+            notes text,
+            idempotency_key text NOT NULL UNIQUE,
+            created_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS expenses_created_idx ON expenses(created_at DESC);
+        `,
+      },
+      {
         version: "0005_cash_register",
         sql: `
           CREATE TABLE IF NOT EXISTS cash_register_sessions (
