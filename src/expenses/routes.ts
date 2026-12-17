@@ -18,6 +18,17 @@ async function isOwner(request: FastifyRequest): Promise<boolean> {
   return result.rowCount === 1;
 }
 
+async function postExpenseJournal(client: import("pg").PoolClient, expenseId: string, amount: string, method: string, key: string): Promise<void> {
+  const old = await client.query("SELECT source_id FROM journal_entries WHERE idempotency_key=$1", [key]);
+  if (old.rowCount) { if (old.rows[0].source_id !== expenseId) throw new Error("expense_journal_conflict"); return; }
+  const creditCode = method === "cash" ? "1000" : method === "bank" ? "1010" : method === "card" ? "1020" : method === "mobile" ? "1030" : "1040";
+  const result = await client.query("SELECT code,id FROM chart_of_accounts WHERE code=ANY($1::text[]) AND is_active=true", [["6000",creditCode]]);
+  const ids = new Map<string,string>(result.rows.map((r: {code:string;id:string}) => [r.code,r.id]));
+  if (!ids.has("6000") || !ids.has(creditCode)) throw new Error("accounting_accounts_not_seeded");
+  const entry = await client.query("INSERT INTO journal_entries(description,source_type,source_id,idempotency_key) VALUES($1,'expense',$2,$3) RETURNING id", ["Expense " + expenseId,expenseId,key]);
+  await client.query("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit,credit) VALUES($1,$2,'Operating expense',$3,0),($1,$4,'Payment account',0,$3)", [entry.rows[0].id,ids.get("6000"),amount,ids.get(creditCode)]);
+}
+
 export async function registerExpenseRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/expenses", async (request, reply) => {
     if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
@@ -79,6 +90,7 @@ export async function registerExpenseRoutes(app: FastifyInstance): Promise<void>
            VALUES($1,'expense','out',$2,$3,'expense',$4,$5)`,
           [sessionId, body.amount, body.description.trim(), inserted.rows[0].id, `expense:${body.idempotency_key}`]);
       }
+      await postExpenseJournal(client, String(inserted.rows[0].id), String(body.amount), String(body.payment_method), "expense-journal:" + String(body.idempotency_key));
       await client.query(
         "INSERT INTO audit_events(event_type,entity_type,entity_id,payload) VALUES('expense.recorded','expense',$1,$2::jsonb)",
         [inserted.rows[0].id, JSON.stringify({ amount: body.amount, payment_method: body.payment_method,
