@@ -49,6 +49,33 @@ function parseProduct(body: unknown): ProductInput | null {
   };
 }
 export async function registerInventoryRoutes(app: FastifyInstance): Promise<void> {
+  app.get("/api/v1/categories", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const result = await pool.query(
+      "SELECT id, name, parent_id, created_at FROM categories ORDER BY name ASC LIMIT 500",
+    );
+    return { items: result.rows };
+  });
+
+  app.post("/api/v1/categories", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const body = request.body as Record<string, unknown> | null;
+    if (!body || typeof body.name !== "string" || !body.name.trim() || body.name.trim().length > 120 ||
+        (body.parent_id !== undefined && body.parent_id !== null && !/^[0-9a-f-]{36}$/i.test(String(body.parent_id)))) {
+      return reply.code(400).send({ error: "invalid_category" });
+    }
+    try {
+      const result = await pool.query(
+        "INSERT INTO categories(name, parent_id) VALUES ($1,$2) RETURNING id, name, parent_id, created_at",
+        [body.name.trim(), body.parent_id ?? null],
+      );
+      return reply.code(201).send({ category: result.rows[0] });
+    } catch (error) {
+      if ((error as { code?: string }).code === "23503") return reply.code(400).send({ error: "parent_category_not_found" });
+      throw error;
+    }
+  });
+
   app.get("/api/v1/products", async (request, reply) => {
     if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
     const q = (request.query as { q?: string }).q?.trim().slice(0, 100);
@@ -97,14 +124,14 @@ export async function registerInventoryRoutes(app: FastifyInstance): Promise<voi
     if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
     const { id } = request.params as { id: string };
     const body = request.body as Record<string, unknown> | null;
-    if (!/^[0-9a-f-]{36}$/i.test(id) || !body || !validMoney(String(body.quantity ?? "")) ||
-        String(body.quantity) === "0" || typeof body.reason !== "string" ||
+    if (!/^[0-9a-f-]{36}$/i.test(id) || !body || !validMoney(body.quantity) ||
+        body.quantity === "0" || typeof body.reason !== "string" ||
         !body.reason.trim() || body.reason.trim().length > 160 ||
         typeof body.idempotency_key !== "string" ||
         !/^[a-zA-Z0-9._:-]{12,120}$/.test(body.idempotency_key)) {
       return reply.code(400).send({ error: "invalid_stock_adjustment" });
     }
-    const quantity = String(body.quantity);
+    const quantity = body.quantity;
     const signedQuantity = body.direction === "decrease" ? `-${quantity}` :
       body.direction === "increase" ? quantity : null;
     if (!signedQuantity) return reply.code(400).send({ error: "invalid_direction" });
