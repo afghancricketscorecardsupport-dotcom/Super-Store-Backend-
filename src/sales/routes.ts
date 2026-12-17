@@ -6,7 +6,7 @@ const COOKIE_NAME = "super_store_session";
 const uuid = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f-]{36}$/i.test(value);
 const decimal = (value: unknown): value is string =>
-  typeof value === "string" && /^(?:0|[1-9]\d{0,15})(?:\\.\d{1,4})?$/.test(value);
+  typeof value === "string" && /^(?:0|[1-9]\d{0,15})(?:\.\d{1,4})?$/.test(value);
 const idem = (value: unknown): value is string =>
   typeof value === "string" && /^[a-zA-Z0-9._:-]{12,120}$/.test(value);
 
