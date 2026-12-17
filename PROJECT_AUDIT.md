@@ -136,3 +136,18 @@ The committed migrations define singleton owner/store records, foundational cata
 - Cash expenses are posted to the open cash register as cash-out entries atomically with the expense and audit event. Non-cash expenses are recorded without changing the cash drawer.
 - Idempotency replays for expense records compare key payload fields to prevent accidental reuse with different amounts or payment methods.
 - Build, CI, live database migration and integration tests remain unverified. Cash register / expense APIs must not yet be treated as production-ready.
+
+
+## Double-entry accounting foundation added
+
+- Migration `0007_accounting_ledger` creates a chart of accounts and immutable journal headers/lines.
+- Seeds core accounts for cash, bank, receivables, inventory, payables, tax payable, owner equity, sales, returns, cost of goods sold and operating expenses.
+- Database deferred constraint triggers require every posted journal to contain at least two lines and balanced debit/credit totals. Journal entries and lines cannot be updated or deleted; corrections use reversal entries.
+- Owner-authenticated endpoints:
+  - `GET /api/v1/accounting/accounts`
+  - `GET /api/v1/accounting/journals?from=YYYY-MM-DD&to=YYYY-MM-DD&limit=100`
+  - `GET /api/v1/accounting/trial-balance?as_of=YYYY-MM-DD`
+  - `POST /api/v1/accounting/journals` for balanced manual entries
+  - `POST /api/v1/accounting/journals/:id/reverse` to create an opposite journal
+- This is the accounting ledger foundation only. POS, purchases, refunds and expenses have not yet been automatically posted into the general ledger. Inventory cost/COGS valuation, supplier settlements and tax treatment need dedicated event integration and validation.
+- Migration, build, CI, automated tests and live database behavior remain unverified; this is not yet production-ready.
