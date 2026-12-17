@@ -23,6 +23,16 @@ async function isOwner(request: FastifyRequest): Promise<boolean> {
 }
 
 type SaleItemInput = { product_id: string; quantity: string; unit_price: string };
+async function postCustomerPaymentJournal(client: import("pg").PoolClient, saleId: string, paymentId: string, amount: string, method: string, idempotencyKey: string): Promise<void> {
+  const existing = await client.query("SELECT source_id FROM journal_entries WHERE idempotency_key=$1", [idempotencyKey]);
+  if (existing.rowCount) { if (existing.rows[0].source_id !== saleId) throw new Error("payment_journal_idempotency_conflict"); return; }
+  const code = method === "cash" ? "1000" : method === "bank" ? "1010" : method === "card" ? "1020" : method === "mobile" ? "1030" : "1040";
+  const accounts = await client.query("SELECT code,id FROM chart_of_accounts WHERE code=ANY($1::text[]) AND is_active=true", [[code,"1100"]]);
+  const ids = new Map<string,string>(accounts.rows.map((row: {code:string;id:string}) => [row.code,row.id]));
+  if (!ids.has(code) || !ids.has("1100")) throw new Error("accounting_accounts_not_seeded");
+  const entry = await client.query("INSERT INTO journal_entries(description,source_type,source_id,idempotency_key) VALUES($1,'sale_payment',$2,$3) RETURNING id", ["Customer payment " + paymentId,saleId,idempotencyKey]);
+  await client.query("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit,credit) VALUES($1,$2,'Payment received',$3,0),($1,$4,'Accounts receivable settled',0,$3)", [entry.rows[0].id,ids.get(code),amount,ids.get("1100")]);
+}
 async function postSaleJournal(client: import("pg").PoolClient, args: { sourceType: string; sourceId: string; idempotencyKey: string; description: string; total: string; revenue: string; tax: string; paymentAmount: string; paymentMethod?: string }): Promise<void> {
   if (args.total === "0") return;
   const existing = await client.query("SELECT source_id FROM journal_entries WHERE idempotency_key=$1", [args.idempotencyKey]);
@@ -318,6 +328,7 @@ export async function registerSalesRoutes(app: FastifyInstance): Promise<void> {
            VALUES($1,'cash_payment','in',$2,'Cash customer payment','sale',$3,$4)`,
           [drawer.rows[0].id, body.amount, id, `sale-payment:${body.idempotency_key}`]);
       }
+      await postCustomerPaymentJournal(client, id, inserted.rows[0].id, String(body.amount), String(body.method), "payment-journal:" + String(body.idempotency_key));
       await client.query(
         "INSERT INTO audit_events(event_type, entity_type, entity_id, payload) VALUES ('sale.payment_received','sale',$1,$2::jsonb)",
         [id, JSON.stringify({ amount: body.amount, method: body.method, payment_id: inserted.rows[0].id })],
