@@ -161,7 +161,40 @@ async function run(): Promise<void> {
           CREATE INDEX IF NOT EXISTS purchase_items_purchase_idx ON purchase_items(purchase_id);
         `,
       },
-
+      {
+        version: "0004_sales_returns",
+        sql: `
+          CREATE TABLE IF NOT EXISTS sale_returns (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            sale_id uuid NOT NULL REFERENCES sales(id),
+            return_number text NOT NULL UNIQUE,
+            refund_amount numeric(20,4) NOT NULL DEFAULT 0 CHECK (refund_amount >= 0),
+            reason text,
+            idempotency_key text NOT NULL UNIQUE,
+            created_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE TABLE IF NOT EXISTS sale_return_items (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            return_id uuid NOT NULL REFERENCES sale_returns(id),
+            sale_item_id uuid NOT NULL REFERENCES sale_items(id),
+            product_id uuid NOT NULL REFERENCES products(id),
+            quantity numeric(20,4) NOT NULL CHECK (quantity > 0),
+            unit_price numeric(20,4) NOT NULL CHECK (unit_price >= 0),
+            line_total numeric(20,4) NOT NULL CHECK (line_total >= 0)
+          );
+          CREATE TABLE IF NOT EXISTS sale_refunds (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            sale_return_id uuid NOT NULL REFERENCES sale_returns(id),
+            amount numeric(20,4) NOT NULL CHECK (amount > 0),
+            method text NOT NULL CHECK (method IN ('cash','card','bank','mobile','other')),
+            reference text,
+            idempotency_key text NOT NULL UNIQUE,
+            created_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS sale_returns_sale_idx ON sale_returns(sale_id, created_at DESC);
+          CREATE INDEX IF NOT EXISTS sale_return_items_return_idx ON sale_return_items(return_id);
+        `,
+      },
     ];
     for (const item of migrations) {
       const existing = await client.query(
