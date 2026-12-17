@@ -37,7 +37,7 @@ async function postSaleJournal(client: import("pg").PoolClient, args: { sourceTy
   if (args.total === "0") return;
   const existing = await client.query("SELECT source_id FROM journal_entries WHERE idempotency_key=$1", [args.idempotencyKey]);
   if (existing.rowCount) { if (existing.rows[0].source_id !== args.sourceId) throw new Error("accounting_idempotency_conflict"); return; }
-  const codes = ["1100","4000","2100","1000","1010","1020","1030","1040"];
+  const codes = ["1100","1200","4000","2100","5000","1000","1010","1020","1030","1040"];
   const result = await client.query("SELECT code,id FROM chart_of_accounts WHERE code=ANY($1::text[]) AND is_active=true", [codes]);
   const ids = new Map<string,string>(result.rows.map((row: {code:string;id:string}) => [row.code,row.id]));
   if (codes.some(code => !ids.has(code))) throw new Error("accounting_accounts_not_seeded");
@@ -48,6 +48,11 @@ async function postSaleJournal(client: import("pg").PoolClient, args: { sourceTy
   if (due.rows[0].amount !== "0.0000") lines.push({code:"1100",debit:due.rows[0].amount,credit:"0",description:"Customer receivable"});
   if (args.revenue !== "0") lines.push({code:"4000",debit:"0",credit:args.revenue,description:"Sales revenue"});
   if (args.tax !== "0") lines.push({code:"2100",debit:"0",credit:args.tax,description:"Tax payable"});
+  const cogs = await client.query("SELECT COALESCE(SUM(quantity*unit_cost),0)::numeric(20,4)::text AS amount FROM sale_items WHERE sale_id=$1", [args.sourceId]);
+  if (cogs.rows[0].amount !== "0.0000") {
+    lines.push({code:"5000",debit:cogs.rows[0].amount,credit:"0",description:"Cost of goods sold"});
+    lines.push({code:"1200",debit:"0",credit:cogs.rows[0].amount,description:"Inventory issued"});
+  }
   for (const line of lines) await client.query("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit,credit) VALUES($1,$2,$3,$4,$5)", [entry.rows[0].id,ids.get(line.code),line.description,line.debit,line.credit]);
 }
 
@@ -206,14 +211,22 @@ export async function registerSalesRoutes(app: FastifyInstance): Promise<void> {
 
       for (let index = 0; index < saleItems.length; index++) {
         const item = saleItems[index];
+        const cost = await client.query(
+          `SELECT COALESCE(
+             (SELECT SUM(pi.quantity*pi.unit_cost)/NULLIF(SUM(pi.quantity),0) FROM purchase_items pi WHERE pi.product_id=$1),
+             (SELECT p.cost_price FROM products p WHERE p.id=$1)
+           )::numeric(20,4)::text AS unit_cost`,
+          [item.product_id],
+        );
+        const unitCost = String(cost.rows[0].unit_cost ?? "0");
         await client.query(
-          "INSERT INTO sale_items(sale_id, product_id, quantity, unit_price, line_total) VALUES ($1,$2,$3,$4,$5)",
-          [saleId, item.product_id, item.quantity, item.unit_price, totals[index]],
+          "INSERT INTO sale_items(sale_id, product_id, quantity, unit_price, line_total, unit_cost) VALUES ($1,$2,$3,$4,$5,$6)",
+          [saleId, item.product_id, item.quantity, item.unit_price, totals[index], unitCost],
         );
         await client.query(
-          `INSERT INTO stock_movements(product_id, quantity_delta, reason, reference_id, idempotency_key)
-           VALUES ($1,('-' || $2)::numeric,'sale_posted',$3,$4)`,
-          [item.product_id, item.quantity, saleId, `${body.idempotency_key}:${item.product_id}`],
+          `INSERT INTO stock_movements(product_id, quantity_delta, unit_cost, reason, reference_id, idempotency_key)
+           VALUES ($1,('-' || $2)::numeric,$3,'sale_posted',$4,$5)`,
+          [item.product_id, item.quantity, unitCost, saleId, `${body.idempotency_key}:${item.product_id}`],
         );
       }
 
