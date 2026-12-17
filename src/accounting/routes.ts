@@ -70,8 +70,9 @@ export async function registerAccountingRoutes(app: FastifyInstance): Promise<vo
                 ::numeric(20,4)::text AS balance
          FROM chart_of_accounts a
          LEFT JOIN journal_lines jl ON jl.account_id=a.id
-         LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id
-          AND ($1::date IS NULL OR je.entry_date <= $1::date)
+          AND EXISTS (SELECT 1 FROM journal_entries je
+                       WHERE je.id=jl.journal_entry_id
+                         AND ($1::date IS NULL OR je.entry_date <= $1::date))
         WHERE a.is_active=true
         GROUP BY a.id ORDER BY a.code`,
       [query.as_of ?? null]);
@@ -178,8 +179,12 @@ export async function registerAccountingRoutes(app: FastifyInstance): Promise<vo
         await client.query("ROLLBACK");
         return reply.code(404).send({ error: "journal_not_found" });
       }
-      const duplicate = await client.query("SELECT id,entry_number FROM journal_entries WHERE idempotency_key=$1",[body.idempotency_key]);
+      const duplicate = await client.query("SELECT id,entry_number,reversed_entry_id FROM journal_entries WHERE idempotency_key=$1",[body.idempotency_key]);
       if (duplicate.rowCount) {
+        if (duplicate.rows[0].reversed_entry_id !== id) {
+          await client.query("ROLLBACK");
+          return reply.code(409).send({ error: "idempotency_conflict" });
+        }
         await client.query("COMMIT");
         return { journal: duplicate.rows[0], duplicate: true };
       }
