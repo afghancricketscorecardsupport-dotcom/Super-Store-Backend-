@@ -73,6 +73,13 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   const authLimit = { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } };
 
   app.post("/api/v1/auth/setup", authLimit, async (request, reply) => {
+    const setupSecret = process.env.OWNER_SETUP_SECRET;
+    const suppliedSecret = request.headers["x-owner-setup-secret"];
+    if (!setupSecret || typeof suppliedSecret !== "string" ||
+        Buffer.byteLength(setupSecret) !== Buffer.byteLength(suppliedSecret) ||
+        !timingSafeEqual(Buffer.from(setupSecret), Buffer.from(suppliedSecret))) {
+      return reply.code(403).send({ error: "setup_not_authorized" });
+    }
     const credentials = parseCredentials(request.body);
     if (!credentials) {
       return reply.code(400).send({ error: "invalid_credentials", message: "ایمیل سم او پټنوم لږ تر لږه ۱۲ توري ولري." });
