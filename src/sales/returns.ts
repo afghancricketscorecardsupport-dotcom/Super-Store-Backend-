@@ -89,10 +89,10 @@ export async function registerReturnsRoutes(app: FastifyInstance): Promise<void>
         return reply.code(409).send({ error: "sale_not_returnable" });
       }
 
-      const lines: Array<{ sale_item_id: string; product_id: string; quantity: string; unit_price: string; line_total: string }> = [];
+      const lines: Array<{ sale_item_id: string; product_id: string; quantity: string; unit_price: string; unit_cost: string; line_total: string }> = [];
       for (const item of items) {
         const original = await client.query(
-          `SELECT si.id, si.product_id, si.quantity::text, si.unit_price::text,
+          `SELECT si.id, si.product_id, si.quantity::text, si.unit_price::text, si.unit_cost::text,
                   (si.quantity-COALESCE((SELECT SUM(ri.quantity) FROM sale_return_items ri WHERE ri.sale_item_id=si.id),0))::numeric(20,4)::text AS returnable
              FROM sale_items si WHERE si.id=$1 AND si.sale_id=$2 FOR UPDATE`,
           [item.sale_item_id, saleId]);
@@ -112,7 +112,8 @@ export async function registerReturnsRoutes(app: FastifyInstance): Promise<void>
           "SELECT ($1::numeric*$2::numeric)::numeric(20,4)::text AS amount",
           [item.quantity, original.rows[0].unit_price]);
         lines.push({ sale_item_id: item.sale_item_id as string, product_id: original.rows[0].product_id as string,
-          quantity: item.quantity as string, unit_price: original.rows[0].unit_price as string, line_total: line.rows[0].amount as string });
+          quantity: item.quantity as string, unit_price: original.rows[0].unit_price as string,
+          unit_cost: original.rows[0].unit_cost as string, line_total: line.rows[0].amount as string });
       }
       const returnedValue = await client.query(
         "SELECT COALESCE(SUM(value::numeric),0)::numeric(20,4)::text AS amount FROM unnest($1::text[]) AS value",
@@ -170,6 +171,23 @@ export async function registerReturnsRoutes(app: FastifyInstance): Promise<void>
              VALUES($1,'cash_refund','out',$2,'Cash refund for returned goods','sale_return',$3,$4)`,
             [drawer.rows[0].id, refundAmount, returnId, `sale-refund:${refund.idempotency_key}`]);
         }
+      }
+      const returnedCost = await client.query(
+        "SELECT COALESCE(SUM(x.quantity::numeric*x.unit_cost::numeric),0)::numeric(20,4)::text AS amount FROM jsonb_to_recordset($1::jsonb) AS x(quantity text,unit_cost text)",
+        [JSON.stringify(lines.map(line => ({quantity:line.quantity,unit_cost:line.unit_cost})))],
+      );
+      if (returnedCost.rows[0].amount !== "0.0000") {
+        const accounts = await client.query("SELECT code,id FROM chart_of_accounts WHERE code=ANY($1::text[]) AND is_active=true", [["1200","5000"]]);
+        const ids = new Map<string,string>(accounts.rows.map((row: {code:string;id:string}) => [row.code,row.id]));
+        if (!ids.has("1200") || !ids.has("5000")) throw new Error("accounting_accounts_not_seeded");
+        const journal = await client.query(
+          "INSERT INTO journal_entries(description,source_type,source_id,idempotency_key) VALUES($1,'sale_return',$2,$3) RETURNING id",
+          ["Returned inventory cost " + returnNumber,returnId,"return-cogs:" + String(body.idempotency_key)],
+        );
+        await client.query(
+          "INSERT INTO journal_lines(journal_entry_id,account_id,description,debit,credit) VALUES($1,$2,'Inventory restored',$3,0),($1,$4,'Reverse cost of goods sold',0,$3)",
+          [journal.rows[0].id,ids.get("1200"),returnedCost.rows[0].amount,ids.get("5000")],
+        );
       }
       await client.query(
         "INSERT INTO audit_events(event_type,entity_type,entity_id,payload) VALUES('sale.returned','sale',$1,$2::jsonb)",
