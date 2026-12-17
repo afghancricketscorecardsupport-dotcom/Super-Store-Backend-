@@ -1,6 +1,6 @@
 {
   "name": "super-store-backend",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
@@ -11,7 +11,9 @@
     "db:migrate": "tsx src/db/migrate.ts"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.0.2",
     "@fastify/cors": "^10.0.2",
+    "@fastify/rate-limit": "^10.2.1",
     "fastify": "^5.2.1",
     "pg": "^8.13.1"
   },
