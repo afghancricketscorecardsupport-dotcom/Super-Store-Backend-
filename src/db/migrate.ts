@@ -9,13 +9,6 @@ CREATE TABLE IF NOT EXISTS owner_account (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE IF NOT EXISTS owner_sessions (
-  token_hash char(64) PRIMARY KEY,
-  expires_at timestamptz NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS owner_sessions_expires_idx ON owner_sessions(expires_at);
-
 CREATE TABLE IF NOT EXISTS store_settings (
   id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   store_name text NOT NULL DEFAULT 'Super Store',
@@ -130,18 +123,34 @@ async function run(): Promise<void> {
         applied_at timestamptz NOT NULL DEFAULT now()
       )
     `);
-    const version = "0001_initial_foundation";
-    const existing = await client.query(
-      "SELECT 1 FROM schema_migrations WHERE version = $1",
-      [version],
-    );
-    if (existing.rowCount === 0) {
-      await client.query("CREATE EXTENSION IF NOT EXISTS pgcrypto");
-      await client.query(migration);
-      await client.query("INSERT INTO schema_migrations(version) VALUES ($1)", [version]);
-      console.log(`Applied migration: ${version}`);
-    } else {
-      console.log("Database schema is already up to date");
+    const migrations: Array<{ version: string; sql: string }> = [
+      { version: "0001_initial_foundation", sql: migration },
+      {
+        version: "0002_owner_sessions",
+        sql: `
+          CREATE TABLE IF NOT EXISTS owner_sessions (
+            token_hash char(64) PRIMARY KEY,
+            expires_at timestamptz NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS owner_sessions_expires_idx
+            ON owner_sessions(expires_at);
+        `,
+      },
+    ];
+    for (const item of migrations) {
+      const existing = await client.query(
+        "SELECT 1 FROM schema_migrations WHERE version = $1",
+        [item.version],
+      );
+      if (existing.rowCount === 0) {
+        if (item.version === "0001_initial_foundation") {
+          await client.query("CREATE EXTENSION IF NOT EXISTS pgcrypto");
+        }
+        await client.query(item.sql);
+        await client.query("INSERT INTO schema_migrations(version) VALUES ($1)", [item.version]);
+        console.log(`Applied migration: ${item.version}`);
+      }
     }
     await client.query("COMMIT");
   } catch (error) {
