@@ -307,7 +307,7 @@ async function run(): Promise<void> {
           CREATE INDEX IF NOT EXISTS journal_lines_entry_idx ON journal_lines(journal_entry_id);
           CREATE INDEX IF NOT EXISTS journal_lines_account_idx ON journal_lines(account_id);
 
-          CREATE OR REPLACE FUNCTION enforce_balanced_journal() RETURNS trigger AS $
+          CREATE OR REPLACE FUNCTION enforce_balanced_journal() RETURNS trigger AS $function$
           DECLARE target_id uuid; debit_total numeric(24,4); credit_total numeric(24,4); line_count integer;
           BEGIN
             IF TG_TABLE_NAME = 'journal_lines' THEN
@@ -324,7 +324,7 @@ async function run(): Promise<void> {
             END IF;
             RETURN NULL;
           END;
-          $ LANGUAGE plpgsql;
+          $function$ LANGUAGE plpgsql;
 
           DROP TRIGGER IF EXISTS journal_entry_balance_check ON journal_entries;
           CREATE CONSTRAINT TRIGGER journal_entry_balance_check
@@ -335,12 +335,12 @@ async function run(): Promise<void> {
             AFTER INSERT ON journal_lines DEFERRABLE INITIALLY DEFERRED
             FOR EACH ROW EXECUTE FUNCTION enforce_balanced_journal();
 
-          CREATE OR REPLACE FUNCTION prevent_posted_journal_mutation() RETURNS trigger AS $
+          CREATE OR REPLACE FUNCTION prevent_posted_journal_mutation() RETURNS trigger AS $function$
           BEGIN
             RAISE EXCEPTION 'Posted journal records are immutable; create a reversal instead'
               USING ERRCODE='55000';
           END;
-          $ LANGUAGE plpgsql;
+          $function$ LANGUAGE plpgsql;
           DROP TRIGGER IF EXISTS journal_entries_immutable ON journal_entries;
           CREATE TRIGGER journal_entries_immutable BEFORE UPDATE OR DELETE ON journal_entries
             FOR EACH ROW EXECUTE FUNCTION prevent_posted_journal_mutation();
