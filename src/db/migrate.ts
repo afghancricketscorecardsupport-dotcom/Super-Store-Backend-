@@ -310,8 +310,11 @@ async function run(): Promise<void> {
           CREATE OR REPLACE FUNCTION enforce_balanced_journal() RETURNS trigger AS $
           DECLARE target_id uuid; debit_total numeric(24,4); credit_total numeric(24,4); line_count integer;
           BEGIN
-            target_id := COALESCE(NEW.journal_entry_id, NEW.id);
-            IF TG_TABLE_NAME = 'journal_entries' THEN target_id := NEW.id; END IF;
+            IF TG_TABLE_NAME = 'journal_lines' THEN
+              target_id := NEW.journal_entry_id;
+            ELSE
+              target_id := NEW.id;
+            END IF;
             SELECT COALESCE(SUM(debit),0), COALESCE(SUM(credit),0), COUNT(*)
               INTO debit_total, credit_total, line_count
               FROM journal_lines WHERE journal_entry_id=target_id;
