@@ -195,6 +195,45 @@ async function run(): Promise<void> {
           CREATE INDEX IF NOT EXISTS sale_return_items_return_idx ON sale_return_items(return_id);
         `,
       },
+      {
+        version: "0005_cash_register",
+        sql: `
+          CREATE TABLE IF NOT EXISTS cash_register_sessions (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+            opening_amount numeric(20,4) NOT NULL CHECK (opening_amount >= 0),
+            closing_amount numeric(20,4) CHECK (closing_amount >= 0),
+            expected_amount numeric(20,4),
+            difference numeric(20,4),
+            opening_note text,
+            closing_note text,
+            open_idempotency_key text NOT NULL UNIQUE,
+            close_idempotency_key text UNIQUE,
+            opened_at timestamptz NOT NULL DEFAULT now(),
+            closed_at timestamptz,
+            CHECK ((status='open' AND closed_at IS NULL AND closing_amount IS NULL) OR
+                   (status='closed' AND closed_at IS NOT NULL AND closing_amount IS NOT NULL))
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS cash_register_one_open_idx
+            ON cash_register_sessions(status) WHERE status='open';
+          CREATE INDEX IF NOT EXISTS cash_register_sessions_opened_idx
+            ON cash_register_sessions(opened_at DESC);
+          CREATE TABLE IF NOT EXISTS cash_register_entries (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            session_id uuid NOT NULL REFERENCES cash_register_sessions(id),
+            entry_type text NOT NULL CHECK (entry_type IN ('opening_float','cash_in','cash_out','cash_sale','cash_payment','cash_refund','expense')),
+            direction text NOT NULL CHECK (direction IN ('in','out')),
+            amount numeric(20,4) NOT NULL CHECK (amount > 0),
+            note text,
+            reference_type text,
+            reference_id uuid,
+            idempotency_key text NOT NULL UNIQUE,
+            created_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS cash_register_entries_session_idx
+            ON cash_register_entries(session_id,created_at,id);
+        `,
+      },
     ];
     for (const item of migrations) {
       const existing = await client.query(
