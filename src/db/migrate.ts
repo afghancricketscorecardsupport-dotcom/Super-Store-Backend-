@@ -126,6 +126,31 @@ async function run(): Promise<void> {
     const migrations: Array<{ version: string; sql: string }> = [
       { version: "0001_initial_foundation", sql: migration },
       {
+        version: "0003_purchasing",
+        sql: `
+          CREATE TABLE IF NOT EXISTS purchases (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            supplier_id uuid REFERENCES suppliers(id),
+            invoice_number text,
+            subtotal numeric(20,4) NOT NULL CHECK (subtotal >= 0),
+            notes text,
+            status text NOT NULL DEFAULT 'received' CHECK (status IN ('received','cancelled')),
+            idempotency_key text NOT NULL UNIQUE,
+            created_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE TABLE IF NOT EXISTS purchase_items (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            purchase_id uuid NOT NULL REFERENCES purchases(id),
+            product_id uuid NOT NULL REFERENCES products(id),
+            quantity numeric(20,4) NOT NULL CHECK (quantity > 0),
+            unit_cost numeric(20,4) NOT NULL CHECK (unit_cost >= 0),
+            line_total numeric(20,4) NOT NULL CHECK (line_total >= 0)
+          );
+          CREATE INDEX IF NOT EXISTS purchases_created_idx ON purchases(created_at DESC);
+          CREATE INDEX IF NOT EXISTS purchase_items_purchase_idx ON purchase_items(purchase_id);
+        `,
+      },
+      {
         version: "0002_owner_sessions",
         sql: `
           CREATE TABLE IF NOT EXISTS owner_sessions (
