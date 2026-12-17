@@ -6,6 +6,7 @@ import { pool } from "./db/pool.js";
 import { registerAuthRoutes } from "./auth/routes.js";
 import { registerInventoryRoutes } from "./inventory/routes.js";
 import { registerBusinessRoutes } from "./business/routes.js";
+import { registerSalesRoutes } from "./sales/routes.js";
 
 const app = Fastify({
   logger: {
@@ -23,6 +24,7 @@ await app.register(rateLimit, { global: false });
 await registerAuthRoutes(app);
 await registerInventoryRoutes(app);
 await registerBusinessRoutes(app);
+await registerSalesRoutes(app);
 
 app.get("/health", async () => ({
   status: "ok",
