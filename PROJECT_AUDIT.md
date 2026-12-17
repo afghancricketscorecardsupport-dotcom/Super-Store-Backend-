@@ -90,3 +90,13 @@ The committed migrations define singleton owner/store records, foundational cata
 - Receiving a purchase inserts purchase lines, stock movements and an audit event in one PostgreSQL transaction. Duplicate product lines in one purchase request are rejected to keep per-product movement idempotency unambiguous.
 - These APIs require the single owner's valid session. Decimal quantities and monetary values are accepted as strings.
 - CI/build, database migration execution and live API tests remain unverified; do not treat this as production-ready yet.
+
+
+## POS sales API added
+
+- Added owner-authenticated endpoints: `GET /api/v1/sales`, `GET /api/v1/sales/:id`, and `POST /api/v1/sales`.
+- Sale posting validates product/customer references, decimal-string quantities and prices, duplicate product lines, discounts, tax and optional initial payment.
+- Each sale is posted in one PostgreSQL transaction: it locks products, checks available stock, records sale lines, decreases stock through append-only movements, optionally records a payment, and writes an audit event.
+- Receipt numbers are generated uniquely; sale and payment commands require idempotency keys. Paid and outstanding amounts are derived from recorded payments rather than stored as mutable balances.
+- Partial and unpaid sales are supported; unpaid amounts are represented as the outstanding balance. Initial payment methods: cash, card, bank, mobile and other.
+- Implementation is committed but not yet build-tested, integration-tested, migrated against a live database, or deployed. Production readiness is not claimed.
