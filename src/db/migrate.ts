@@ -251,6 +251,101 @@ async function run(): Promise<void> {
           CREATE INDEX IF NOT EXISTS expenses_created_idx ON expenses(created_at DESC);
         `,
       },
+      {
+        version: "0007_accounting_ledger",
+        sql: `
+          CREATE TABLE IF NOT EXISTS chart_of_accounts (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            code text NOT NULL UNIQUE,
+            name text NOT NULL,
+            account_type text NOT NULL CHECK (account_type IN ('asset','liability','equity','revenue','expense')),
+            normal_balance text NOT NULL CHECK (normal_balance IN ('debit','credit')),
+            is_system boolean NOT NULL DEFAULT false,
+            is_active boolean NOT NULL DEFAULT true,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            CHECK ((account_type IN ('asset','expense') AND normal_balance='debit') OR
+                   (account_type IN ('liability','equity','revenue') AND normal_balance='credit'))
+          );
+          INSERT INTO chart_of_accounts(code,name,account_type,normal_balance,is_system) VALUES
+            ('1000','Cash on Hand','asset','debit',true),
+            ('1010','Bank','asset','debit',true),
+            ('1100','Accounts Receivable','asset','debit',true),
+            ('1200','Inventory','asset','debit',true),
+            ('2000','Accounts Payable','liability','credit',true),
+            ('2100','Tax Payable','liability','credit',true),
+            ('3000','Owner Equity','equity','credit',true),
+            ('4000','Sales Revenue','revenue','credit',true),
+            ('4100','Sales Returns','revenue','debit',true),
+            ('5000','Cost of Goods Sold','expense','debit',true),
+            ('6000','Operating Expenses','expense','debit',true)
+          ON CONFLICT (code) DO NOTHING;
+
+          CREATE TABLE IF NOT EXISTS journal_entries (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            entry_number bigserial UNIQUE,
+            entry_date date NOT NULL DEFAULT CURRENT_DATE,
+            description text NOT NULL CHECK (length(trim(description)) BETWEEN 1 AND 500),
+            source_type text NOT NULL DEFAULT 'manual',
+            source_id text,
+            idempotency_key text NOT NULL UNIQUE,
+            reversed_entry_id uuid UNIQUE REFERENCES journal_entries(id),
+            created_at timestamptz NOT NULL DEFAULT now(),
+            posted_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS journal_entries_date_idx ON journal_entries(entry_date DESC, entry_number DESC);
+          CREATE INDEX IF NOT EXISTS journal_entries_source_idx ON journal_entries(source_type,source_id);
+
+          CREATE TABLE IF NOT EXISTS journal_lines (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            journal_entry_id uuid NOT NULL REFERENCES journal_entries(id),
+            account_id uuid NOT NULL REFERENCES chart_of_accounts(id),
+            description text,
+            debit numeric(20,4) NOT NULL DEFAULT 0 CHECK (debit >= 0),
+            credit numeric(20,4) NOT NULL DEFAULT 0 CHECK (credit >= 0),
+            CHECK ((debit > 0 AND credit = 0) OR (credit > 0 AND debit = 0))
+          );
+          CREATE INDEX IF NOT EXISTS journal_lines_entry_idx ON journal_lines(journal_entry_id);
+          CREATE INDEX IF NOT EXISTS journal_lines_account_idx ON journal_lines(account_id);
+
+          CREATE OR REPLACE FUNCTION enforce_balanced_journal() RETURNS trigger AS $
+          DECLARE target_id uuid; debit_total numeric(24,4); credit_total numeric(24,4); line_count integer;
+          BEGIN
+            target_id := COALESCE(NEW.journal_entry_id, NEW.id);
+            IF TG_TABLE_NAME = 'journal_entries' THEN target_id := NEW.id; END IF;
+            SELECT COALESCE(SUM(debit),0), COALESCE(SUM(credit),0), COUNT(*)
+              INTO debit_total, credit_total, line_count
+              FROM journal_lines WHERE journal_entry_id=target_id;
+            IF line_count < 2 OR debit_total <> credit_total THEN
+              RAISE EXCEPTION 'Journal entry must have at least two lines and balanced debits and credits'
+                USING ERRCODE='23514';
+            END IF;
+            RETURN NULL;
+          END;
+          $ LANGUAGE plpgsql;
+
+          DROP TRIGGER IF EXISTS journal_entry_balance_check ON journal_entries;
+          CREATE CONSTRAINT TRIGGER journal_entry_balance_check
+            AFTER INSERT ON journal_entries DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW EXECUTE FUNCTION enforce_balanced_journal();
+          DROP TRIGGER IF EXISTS journal_lines_balance_check ON journal_lines;
+          CREATE CONSTRAINT TRIGGER journal_lines_balance_check
+            AFTER INSERT ON journal_lines DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW EXECUTE FUNCTION enforce_balanced_journal();
+
+          CREATE OR REPLACE FUNCTION prevent_posted_journal_mutation() RETURNS trigger AS $
+          BEGIN
+            RAISE EXCEPTION 'Posted journal records are immutable; create a reversal instead'
+              USING ERRCODE='55000';
+          END;
+          $ LANGUAGE plpgsql;
+          DROP TRIGGER IF EXISTS journal_entries_immutable ON journal_entries;
+          CREATE TRIGGER journal_entries_immutable BEFORE UPDATE OR DELETE ON journal_entries
+            FOR EACH ROW EXECUTE FUNCTION prevent_posted_journal_mutation();
+          DROP TRIGGER IF EXISTS journal_lines_immutable ON journal_lines;
+          CREATE TRIGGER journal_lines_immutable BEFORE UPDATE OR DELETE ON journal_lines
+            FOR EACH ROW EXECUTE FUNCTION prevent_posted_journal_mutation();
+        `,
+      },
     ];
     for (const item of migrations) {
       const existing = await client.query(
