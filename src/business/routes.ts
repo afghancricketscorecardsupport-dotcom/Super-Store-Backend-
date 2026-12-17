@@ -160,5 +160,125 @@ export async function registerBusinessRoutes(app: FastifyInstance): Promise<void
     } finally {
       client.release();
     }
+
+  app.get("/api/v1/suppliers/:id/payments", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const { id } = request.params as { id: string };
+    if (!uuid(id)) return reply.code(400).send({ error: "invalid_supplier_id" });
+    const supplier = await pool.query("SELECT id FROM suppliers WHERE id=$1", [id]);
+    if (!supplier.rowCount) return reply.code(404).send({ error: "supplier_not_found" });
+    const result = await pool.query(
+      `SELECT id, amount::text, method, reference, notes, idempotency_key, created_at
+         FROM supplier_payments WHERE supplier_id=$1 ORDER BY created_at DESC LIMIT 300`, [id]);
+    return { items: result.rows };
+  });
+
+  app.get("/api/v1/suppliers/:id/balance", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const { id } = request.params as { id: string };
+    if (!uuid(id)) return reply.code(400).send({ error: "invalid_supplier_id" });
+    const result = await pool.query(
+      `SELECT s.id, s.name,
+              COALESCE((SELECT SUM(p.subtotal) FROM purchases p WHERE p.supplier_id=s.id AND p.status='received'),0)::numeric(20,4)::text AS purchased,
+              COALESCE((SELECT SUM(sp.amount) FROM supplier_payments sp WHERE sp.supplier_id=s.id),0)::numeric(20,4)::text AS paid,
+              (COALESCE((SELECT SUM(p.subtotal) FROM purchases p WHERE p.supplier_id=s.id AND p.status='received'),0)
+               - COALESCE((SELECT SUM(sp.amount) FROM supplier_payments sp WHERE sp.supplier_id=s.id),0))::numeric(20,4)::text AS balance
+         FROM suppliers s WHERE s.id=$1`, [id]);
+    if (!result.rowCount) return reply.code(404).send({ error: "supplier_not_found" });
+    return { supplier: result.rows[0] };
+  });
+
+  app.post("/api/v1/suppliers/:id/payments", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const { id: supplierId } = request.params as { id: string };
+    const body = request.body as Record<string, unknown> | null;
+    if (!uuid(supplierId) || !body || !decimal(body.amount) || body.amount === "0" ||
+        !idem(body.idempotency_key) || !["cash","card","bank","mobile","other"].includes(String(body.method)) ||
+        (body.reference !== undefined && body.reference !== null &&
+          (typeof body.reference !== "string" || body.reference.length > 160)) ||
+        (body.notes !== undefined && body.notes !== null &&
+          (typeof body.notes !== "string" || body.notes.length > 1000))) {
+      return reply.code(400).send({ error: "invalid_supplier_payment" });
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const previous = await client.query(
+        "SELECT id,supplier_id,amount::text,method,reference,created_at FROM supplier_payments WHERE idempotency_key=$1",
+        [body.idempotency_key]);
+      if (previous.rowCount) {
+        const old = previous.rows[0];
+        if (old.supplier_id !== supplierId || old.amount !== body.amount || old.method !== body.method ||
+            old.reference !== (body.reference ?? null)) {
+          await client.query("ROLLBACK");
+          return reply.code(409).send({ error: "idempotency_conflict" });
+        }
+        await client.query("COMMIT");
+        return { payment: old, duplicate: true };
+      }
+      const supplier = await client.query("SELECT id FROM suppliers WHERE id=$1 FOR UPDATE", [supplierId]);
+      if (!supplier.rowCount) {
+        await client.query("ROLLBACK");
+        return reply.code(404).send({ error: "supplier_not_found" });
+      }
+      const balance = await client.query(
+        `SELECT (COALESCE((SELECT SUM(p.subtotal) FROM purchases p WHERE p.supplier_id=$1 AND p.status='received'),0)
+                 -COALESCE((SELECT SUM(sp.amount) FROM supplier_payments sp WHERE sp.supplier_id=$1),0))::numeric(20,4)::text AS amount`,
+        [supplierId]);
+      const valid = await client.query("SELECT ($1::numeric > 0 AND $1::numeric <= $2::numeric) AS ok",
+        [body.amount, balance.rows[0].amount]);
+      if (!valid.rows[0].ok) {
+        await client.query("ROLLBACK");
+        return reply.code(409).send({ error: "payment_exceeds_supplier_balance", balance: balance.rows[0].amount });
+      }
+      let cashSessionId: string | null = null;
+      if (body.method === "cash") {
+        const drawer = await client.query("SELECT id FROM cash_register_sessions WHERE status='open' FOR UPDATE");
+        if (!drawer.rowCount) {
+          await client.query("ROLLBACK");
+          return reply.code(409).send({ error: "cash_register_not_open" });
+        }
+        cashSessionId = drawer.rows[0].id as string;
+      }
+      const created = await client.query(
+        `INSERT INTO supplier_payments(supplier_id,amount,method,reference,notes,idempotency_key)
+         VALUES($1,$2,$3,$4,$5,$6)
+         RETURNING id,supplier_id,amount::text,method,reference,notes,created_at`,
+        [supplierId,body.amount,body.method,body.reference ?? null,body.notes ?? null,body.idempotency_key]);
+      const accountCode: Record<string,string> = {
+        cash:"1000", bank:"1010", card:"1020", mobile:"1030", other:"1040"
+      };
+      const accounts = await client.query(
+        "SELECT code,id FROM chart_of_accounts WHERE code=ANY($1::text[]) AND is_active=true",
+        [["2000",accountCode[String(body.method)]]]);
+      const ids = new Map<string,string>(accounts.rows.map((row: {code:string;id:string}) => [row.code,row.id]));
+      if (!ids.has("2000") || !ids.has(accountCode[String(body.method)])) {
+        throw new Error("accounting_accounts_not_seeded");
+      }
+      const journal = await client.query(
+        "INSERT INTO journal_entries(description,source_type,source_id,idempotency_key) VALUES($1,'supplier_payment',$2,$3) RETURNING id",
+        ["Supplier payment " + created.rows[0].id,created.rows[0].id,"supplier-payment-journal:" + String(body.idempotency_key)]);
+      await client.query(
+        "INSERT INTO journal_lines(journal_entry_id,account_id,description,debit,credit) VALUES($1,$2,'Reduce supplier payable',$3,0),($1,$4,'Payment made',0,$3)",
+        [journal.rows[0].id,ids.get("2000"),body.amount,ids.get(accountCode[String(body.method)])]);
+      if (cashSessionId) {
+        await client.query(
+          `INSERT INTO cash_register_entries(session_id,entry_type,direction,amount,note,reference_type,reference_id,idempotency_key)
+           VALUES($1,'supplier_payment','out',$2,'Cash payment to supplier','supplier_payment',$3,$4)`,
+          [cashSessionId,body.amount,created.rows[0].id,"supplier-payment-cash:" + String(body.idempotency_key)]);
+      }
+      await client.query(
+        "INSERT INTO audit_events(event_type,entity_type,entity_id,payload) VALUES('supplier.payment_recorded','supplier',$1,$2::jsonb)",
+        [supplierId,JSON.stringify({payment_id:created.rows[0].id,amount:body.amount,method:body.method})]);
+      await client.query("COMMIT");
+      return reply.code(201).send({ payment: created.rows[0], duplicate: false });
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if ((error as {code?:string}).code === "23505") return reply.code(409).send({error:"idempotency_conflict"});
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
   });
 }
