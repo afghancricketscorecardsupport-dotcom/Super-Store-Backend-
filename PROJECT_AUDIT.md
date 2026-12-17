@@ -125,3 +125,14 @@ The committed migrations define singleton owner/store records, foundational cata
   - `POST /api/v1/cash-register/close` — close the session and calculate expected cash and over/short difference.
 - Only one open session is allowed; opening and closing are transactional and idempotency keys are enforced. Important actions write audit events.
 - POS cash payments, sale refunds and expenses are not yet automatically posted into this ledger; integration is a required next step. The module has not yet been build-tested, integration-tested, migrated against a live database, or deployed.
+
+
+## POS and expense cash-ledger integration
+
+- Cash POS payments at sale checkout and later customer settlements now create cash-in entries in the currently open register session in the same database transaction.
+- Cash refunds for sale returns now create cash-out entries in the open register session. Cash transactions are rejected if no register session is open, preventing untracked drawer movements.
+- Migration `0006_expenses` adds decimal-safe expense records and an index by creation time.
+- Added owner-authenticated `GET /api/v1/expenses` and `POST /api/v1/expenses`.
+- Cash expenses are posted to the open cash register as cash-out entries atomically with the expense and audit event. Non-cash expenses are recorded without changing the cash drawer.
+- Idempotency replays for expense records compare key payload fields to prevent accidental reuse with different amounts or payment methods.
+- Build, CI, live database migration and integration tests remain unverified. Cash register / expense APIs must not yet be treated as production-ready.
