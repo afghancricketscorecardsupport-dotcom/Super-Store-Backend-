@@ -359,6 +359,12 @@ async function run(): Promise<void> {
           ON CONFLICT (code) DO NOTHING;
         `,
       },
+      {
+        version: "0009_inventory_cost_snapshots",
+        sql: `
+          ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS unit_cost numeric(20,4) NOT NULL DEFAULT 0 CHECK (unit_cost >= 0);
+        `,
+      },
     ];
     for (const item of migrations) {
       const existing = await client.query(
