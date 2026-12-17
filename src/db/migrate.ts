@@ -349,6 +349,16 @@ async function run(): Promise<void> {
             FOR EACH ROW EXECUTE FUNCTION prevent_posted_journal_mutation();
         `,
       },
+      {
+        version: "0008_payment_clearing_accounts",
+        sql: `
+          INSERT INTO chart_of_accounts(code,name,account_type,normal_balance,is_system) VALUES
+            ('1020','Card Clearing','asset','debit',true),
+            ('1030','Mobile Wallet Clearing','asset','debit',true),
+            ('1040','Other Payment Clearing','asset','debit',true)
+          ON CONFLICT (code) DO NOTHING;
+        `,
+      },
     ];
     for (const item of migrations) {
       const existing = await client.query(
