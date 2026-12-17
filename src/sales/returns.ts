@@ -124,6 +124,29 @@ export async function registerReturnsRoutes(app: FastifyInstance): Promise<void>
         await client.query("ROLLBACK");
         return reply.code(400).send({ error: "refund_exceeds_return_value", return_value: returnedValue.rows[0].amount });
       }
+      const returnAccounting = await client.query(
+        `SELECT
+           CASE WHEN s.subtotal > 0
+             THEN ($2::numeric * (s.subtotal-s.discount) / s.subtotal)::numeric(20,4)
+             ELSE 0 END::text AS revenue_reversal,
+           CASE WHEN s.subtotal > 0
+             THEN ($2::numeric * s.tax / s.subtotal)::numeric(20,4)
+             ELSE 0 END::text AS tax_reversal
+         FROM sales s WHERE s.id=$1`,
+        [saleId, returnedValue.rows[0].amount],
+      );
+      const returnedGross = await client.query(
+        "SELECT ($1::numeric+$2::numeric)::numeric(20,4)::text AS amount",
+        [returnAccounting.rows[0].revenue_reversal, returnAccounting.rows[0].tax_reversal],
+      );
+      const refundWithinGross = await client.query(
+        "SELECT ($1::numeric <= $2::numeric) AS valid",
+        [refundAmount, returnedGross.rows[0].amount],
+      );
+      if (!refundWithinGross.rows[0].valid) {
+        await client.query("ROLLBACK");
+        return reply.code(400).send({ error: "refund_exceeds_net_return_value", return_value: returnedGross.rows[0].amount });
+      }
       if (refundAmount !== "0") {
         const paid = await client.query(
           `SELECT (COALESCE((SELECT SUM(amount) FROM payments WHERE sale_id=$1),0)
@@ -170,6 +193,36 @@ export async function registerReturnsRoutes(app: FastifyInstance): Promise<void>
             `INSERT INTO cash_register_entries(session_id,entry_type,direction,amount,note,reference_type,reference_id,idempotency_key)
              VALUES($1,'cash_refund','out',$2,'Cash refund for returned goods','sale_return',$3,$4)`,
             [drawer.rows[0].id, refundAmount, returnId, `sale-refund:${refund.idempotency_key}`]);
+        }
+      }
+      const returnRevenue = returnAccounting.rows[0].revenue_reversal as string;
+      const returnTax = returnAccounting.rows[0].tax_reversal as string;
+      const retainedCredit = await client.query(
+        "SELECT ($1::numeric-$2::numeric)::numeric(20,4)::text AS amount",
+        [returnedGross.rows[0].amount, refundAmount],
+      );
+      if (returnRevenue !== "0.0000" || returnTax !== "0.0000" || refundAmount !== "0" || retainedCredit.rows[0].amount !== "0.0000") {
+        const codes = ["4100","2100","1100","1000","1010","1020","1030","1040"];
+        const accounts = await client.query(
+          "SELECT code,id FROM chart_of_accounts WHERE code=ANY($1::text[]) AND is_active=true", [codes]);
+        const ids = new Map<string,string>(accounts.rows.map((row: {code:string;id:string}) => [row.code,row.id]));
+        if (!ids.has("4100") || !ids.has("2100") || !ids.has("1100")) throw new Error("accounting_accounts_not_seeded");
+        const method = String(refund?.method ?? "other");
+        const paymentCode = method === "cash" ? "1000" : method === "bank" ? "1010" :
+          method === "card" ? "1020" : method === "mobile" ? "1030" : "1040";
+        if (refundAmount !== "0" && !ids.has(paymentCode)) throw new Error("accounting_accounts_not_seeded");
+        const journal = await client.query(
+          "INSERT INTO journal_entries(description,source_type,source_id,idempotency_key) VALUES($1,'sale_return',$2,$3) RETURNING id",
+          ["Sales return revenue and tax reversal " + returnNumber,returnId,"return-revenue:" + String(body.idempotency_key)]);
+        const lines: Array<{code:string;description:string;debit:string;credit:string}> = [];
+        if (returnRevenue !== "0.0000") lines.push({code:"4100",description:"Sales returns",debit:returnRevenue,credit:"0"});
+        if (returnTax !== "0.0000") lines.push({code:"2100",description:"Reverse tax payable",debit:returnTax,credit:"0"});
+        if (refundAmount !== "0") lines.push({code:paymentCode,description:"Refund paid to customer",debit:"0",credit:refundAmount});
+        if (retainedCredit.rows[0].amount !== "0.0000") lines.push({code:"1100",description:"Customer credit for returned goods",debit:"0",credit:retainedCredit.rows[0].amount});
+        for (const line of lines) {
+          await client.query(
+            "INSERT INTO journal_lines(journal_entry_id,account_id,description,debit,credit) VALUES($1,$2,$3,$4,$5)",
+            [journal.rows[0].id,ids.get(line.code),line.description,line.debit,line.credit]);
         }
       }
       const returnedCost = await client.query(
