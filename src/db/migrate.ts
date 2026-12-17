@@ -365,6 +365,27 @@ async function run(): Promise<void> {
           ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS unit_cost numeric(20,4) NOT NULL DEFAULT 0 CHECK (unit_cost >= 0);
         `,
       },
+      {
+        version: "0010_supplier_payments",
+        sql: `
+          CREATE TABLE IF NOT EXISTS supplier_payments (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            supplier_id uuid NOT NULL REFERENCES suppliers(id),
+            amount numeric(20,4) NOT NULL CHECK (amount > 0),
+            method text NOT NULL CHECK (method IN ('cash','card','bank','mobile','other')),
+            reference text,
+            notes text,
+            idempotency_key text NOT NULL UNIQUE,
+            created_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS supplier_payments_supplier_created_idx
+            ON supplier_payments(supplier_id, created_at DESC);
+          ALTER TABLE cash_register_entries DROP CONSTRAINT IF EXISTS cash_register_entries_entry_type_check;
+          ALTER TABLE cash_register_entries ADD CONSTRAINT cash_register_entries_entry_type_check
+            CHECK (entry_type IN ('opening_float','cash_in','cash_out','cash_sale','cash_payment','cash_refund','expense','supplier_payment'));
+        `,
+      },
+
     ];
     for (const item of migrations) {
       const existing = await client.query(
