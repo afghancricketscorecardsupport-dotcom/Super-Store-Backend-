@@ -158,6 +158,18 @@ export async function registerReturnsRoutes(app: FastifyInstance): Promise<void>
         await client.query(
           "INSERT INTO sale_refunds(sale_return_id,amount,method,reference,idempotency_key) VALUES($1,$2,$3,$4,$5)",
           [returnId, refundAmount, refund.method, refund.reference ?? null, refund.idempotency_key]);
+        if (refund.method === "cash") {
+          const drawer = await client.query(
+            "SELECT id FROM cash_register_sessions WHERE status='open' FOR UPDATE");
+          if (!drawer.rowCount) {
+            await client.query("ROLLBACK");
+            return reply.code(409).send({ error: "cash_register_not_open_for_cash_refund" });
+          }
+          await client.query(
+            `INSERT INTO cash_register_entries(session_id,entry_type,direction,amount,note,reference_type,reference_id,idempotency_key)
+             VALUES($1,'cash_refund','out',$2,'Cash refund for returned goods','sale_return',$3,$4)`,
+            [drawer.rows[0].id, refundAmount, returnId, `sale-refund:${refund.idempotency_key}`]);
+        }
       }
       await client.query(
         "INSERT INTO audit_events(event_type,entity_type,entity_id,payload) VALUES('sale.returned','sale',$1,$2::jsonb)",
