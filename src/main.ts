@@ -9,6 +9,7 @@ import { registerBusinessRoutes } from "./business/routes.js";
 import { registerSalesRoutes } from "./sales/routes.js";
 import { registerReturnsRoutes } from "./sales/returns.js";
 import { registerCashRegisterRoutes } from "./cash-register/routes.js";
+import { registerExpenseRoutes } from "./expenses/routes.js";
 
 const app = Fastify({
   logger: {
@@ -29,6 +30,7 @@ await registerBusinessRoutes(app);
 await registerSalesRoutes(app);
 await registerReturnsRoutes(app);
 await registerCashRegisterRoutes(app);
+await registerExpenseRoutes(app);
 
 app.get("/health", async () => ({
   status: "ok",
