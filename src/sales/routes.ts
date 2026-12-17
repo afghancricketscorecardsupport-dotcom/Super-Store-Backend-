@@ -23,6 +23,23 @@ async function isOwner(request: FastifyRequest): Promise<boolean> {
 }
 
 type SaleItemInput = { product_id: string; quantity: string; unit_price: string };
+async function postSaleJournal(client: import("pg").PoolClient, args: { sourceType: string; sourceId: string; idempotencyKey: string; description: string; total: string; revenue: string; tax: string; paymentAmount: string; paymentMethod?: string }): Promise<void> {
+  if (args.total === "0") return;
+  const existing = await client.query("SELECT source_id FROM journal_entries WHERE idempotency_key=$1", [args.idempotencyKey]);
+  if (existing.rowCount) { if (existing.rows[0].source_id !== args.sourceId) throw new Error("accounting_idempotency_conflict"); return; }
+  const codes = ["1100","4000","2100","1000","1010","1020","1030","1040"];
+  const result = await client.query("SELECT code,id FROM chart_of_accounts WHERE code=ANY($1::text[]) AND is_active=true", [codes]);
+  const ids = new Map<string,string>(result.rows.map((row: {code:string;id:string}) => [row.code,row.id]));
+  if (codes.some(code => !ids.has(code))) throw new Error("accounting_accounts_not_seeded");
+  const entry = await client.query("INSERT INTO journal_entries(description,source_type,source_id,idempotency_key) VALUES($1,$2,$3,$4) RETURNING id", [args.description,args.sourceType,args.sourceId,args.idempotencyKey]);
+  const lines: Array<{code:string;debit:string;credit:string;description:string}> = [];
+  if (args.paymentAmount !== "0") { const m=args.paymentMethod ?? "other"; const code=m==="cash"?"1000":m==="bank"?"1010":m==="card"?"1020":m==="mobile"?"1030":"1040"; lines.push({code,debit:args.paymentAmount,credit:"0",description:"Payment received"}); }
+  const due = await client.query("SELECT ($1::numeric-$2::numeric)::numeric(20,4)::text AS amount", [args.total,args.paymentAmount]);
+  if (due.rows[0].amount !== "0.0000") lines.push({code:"1100",debit:due.rows[0].amount,credit:"0",description:"Customer receivable"});
+  if (args.revenue !== "0") lines.push({code:"4000",debit:"0",credit:args.revenue,description:"Sales revenue"});
+  if (args.tax !== "0") lines.push({code:"2100",debit:"0",credit:args.tax,description:"Tax payable"});
+  for (const line of lines) await client.query("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit,credit) VALUES($1,$2,$3,$4,$5)", [entry.rows[0].id,ids.get(line.code),line.description,line.debit,line.credit]);
+}
 
 export async function registerSalesRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/sales", async (request, reply) => {
@@ -208,6 +225,10 @@ export async function registerSalesRoutes(app: FastifyInstance): Promise<void> {
             [drawer.rows[0].id, payment.amount, saleId, `sale-payment:${payment.idempotency_key}`]);
         }
       }
+      const netRevenue = await client.query("SELECT ($1::numeric-$2::numeric)::numeric(20,4)::text AS amount", [subtotal.rows[0].amount, discount]);
+      await postSaleJournal(client, { sourceType: "sale", sourceId: saleId, idempotencyKey: "sale-journal:" + String(body.idempotency_key),
+        description: "Sale " + receiptNumber, total: calculated.rows[0].total, revenue: netRevenue.rows[0].amount,
+        tax, paymentAmount: payment ? String(payment.amount) : "0", paymentMethod: payment ? String(payment.method) : undefined });
       await client.query(
         "INSERT INTO audit_events(event_type, entity_type, entity_id, payload) VALUES ('sale.posted','sale',$1,$2::jsonb)",
         [saleId, JSON.stringify({ receipt_number: receiptNumber, total: calculated.rows[0].total,
