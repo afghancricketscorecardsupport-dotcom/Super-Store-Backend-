@@ -5,7 +5,7 @@
 **Default branch:** main
 
 ## Verified state
-The repository initially contained only a README. A Fastify + TypeScript API starter and this audit have since been committed. A PostgreSQL connection pool, readiness check and first schema migration have been committed. The migration has not been executed against a live database; build and integration tests have not yet been run.
+The repository initially contained only a README. A Fastify + TypeScript API starter and this audit have since been committed. A PostgreSQL connection pool, readiness check, versioned schema migrations, single-owner setup/login/logout routes and CI workflow have been committed. The migrations have not been executed against a live database; CI results are pending.
 
 ## Confirmed product decision: single-owner system
 The system is operated by **one owner/operator only**. Do not implement multi-user administration, employee login accounts, roles, permission matrices, invitations, memberships, or team management.
@@ -57,11 +57,11 @@ This is a planning inventory, not an executed schema. Do not add roles, permissi
 
 ## Next steps
 1. Connect a PostgreSQL instance and execute `npm run db:migrate`.
-2. Implement secure single-owner authentication and account bootstrap.
+2. Verify CI and execute migrations against the configured PostgreSQL database; complete owner account bootstrap and session security review.
 3. Add tested product and inventory APIs, then transactional POS.
 4. Add purchasing, customer balances, cash and accounting.
 5. Publish OpenAPI contract for dashboard integration.
 6. Add offline sync after core online invariants are tested.
 
 ## Limitations
-The initial schema migration defines the singleton owner/store records and foundational catalog, stock, sales, payment and audit tables. It is committed but not yet applied to a database. This document does not claim authentication, business APIs, tests or deployment are complete.
+The committed migrations define singleton owner/store records, foundational catalog, stock, sales, payment, audit and owner-session tables. They are not yet applied to a database. Initial owner authentication routes are committed but require CI, security review and integration tests. No business APIs or deployment are claimed complete.
