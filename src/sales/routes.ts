@@ -195,6 +195,18 @@ export async function registerSalesRoutes(app: FastifyInstance): Promise<void> {
           "INSERT INTO payments(sale_id, amount, method, reference, idempotency_key) VALUES ($1,$2,$3,$4,$5)",
           [saleId, payment.amount, payment.method, payment.reference ?? null, payment.idempotency_key],
         );
+        if (payment.method === "cash") {
+          const drawer = await client.query(
+            "SELECT id FROM cash_register_sessions WHERE status='open' FOR UPDATE");
+          if (!drawer.rowCount) {
+            await client.query("ROLLBACK");
+            return reply.code(409).send({ error: "cash_register_not_open_for_cash_payment" });
+          }
+          await client.query(
+            `INSERT INTO cash_register_entries(session_id,entry_type,direction,amount,note,reference_type,reference_id,idempotency_key)
+             VALUES($1,'cash_sale','in',$2,'Cash POS sale','sale',$3,$4)`,
+            [drawer.rows[0].id, payment.amount, saleId, `sale-payment:${payment.idempotency_key}`]);
+        }
       }
       await client.query(
         "INSERT INTO audit_events(event_type, entity_type, entity_id, payload) VALUES ('sale.posted','sale',$1,$2::jsonb)",
@@ -273,6 +285,18 @@ export async function registerSalesRoutes(app: FastifyInstance): Promise<void> {
          RETURNING id, sale_id, amount::text, method, reference, created_at`,
         [id, body.amount, body.method, body.reference ?? null, body.idempotency_key],
       );
+      if (body.method === "cash") {
+        const drawer = await client.query(
+          "SELECT id FROM cash_register_sessions WHERE status='open' FOR UPDATE");
+        if (!drawer.rowCount) {
+          await client.query("ROLLBACK");
+          return reply.code(409).send({ error: "cash_register_not_open_for_cash_payment" });
+        }
+        await client.query(
+          `INSERT INTO cash_register_entries(session_id,entry_type,direction,amount,note,reference_type,reference_id,idempotency_key)
+           VALUES($1,'cash_payment','in',$2,'Cash customer payment','sale',$3,$4)`,
+          [drawer.rows[0].id, body.amount, id, `sale-payment:${body.idempotency_key}`]);
+      }
       await client.query(
         "INSERT INTO audit_events(event_type, entity_type, entity_id, payload) VALUES ('sale.payment_received','sale',$1,$2::jsonb)",
         [id, JSON.stringify({ amount: body.amount, method: body.method, payment_id: inserted.rows[0].id })],
