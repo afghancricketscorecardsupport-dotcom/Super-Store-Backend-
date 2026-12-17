@@ -1,0 +1,216 @@
+import { randomUUID, createHash } from "node:crypto";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { pool } from "../db/pool.js";
+
+const COOKIE_NAME = "super_store_session";
+const uuid = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f-]{36}$/i.test(value);
+const decimal = (value: unknown): value is string =>
+  typeof value === "string" && /^(?:0|[1-9]\\d{0,15})(?:\\.\\d{1,4})?$/.test(value);
+const idem = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-zA-Z0-9._:-]{12,120}$/.test(value);
+
+async function isOwner(request: FastifyRequest): Promise<boolean> {
+  const token = request.cookies[COOKIE_NAME];
+  if (!token || token.length > 128) return false;
+  const hash = createHash("sha256").update(token).digest("hex");
+  const result = await pool.query(
+    `SELECT 1 FROM owner_sessions JOIN owner_account ON owner_account.id = 1
+      WHERE owner_sessions.token_hash = $1 AND owner_sessions.expires_at > now()`,
+    [hash],
+  );
+  return result.rowCount === 1;
+}
+
+type SaleItemInput = { product_id: string; quantity: string; unit_price: string };
+
+export async function registerSalesRoutes(app: FastifyInstance): Promise<void> {
+  app.get("/api/v1/sales", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const result = await pool.query(
+      `SELECT s.id, s.receipt_number, s.customer_id, s.subtotal::text, s.discount::text,
+              s.tax::text, s.total::text, s.status, s.created_at,
+              COALESCE(SUM(p.amount), 0)::numeric(20,4)::text AS paid,
+              (s.total - COALESCE(SUM(p.amount), 0))::numeric(20,4)::text AS due
+         FROM sales s LEFT JOIN payments p ON p.sale_id = s.id
+        GROUP BY s.id ORDER BY s.created_at DESC LIMIT 200`,
+    );
+    return { items: result.rows };
+  });
+
+  app.get("/api/v1/sales/:id", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const { id } = request.params as { id: string };
+    if (!uuid(id)) return reply.code(400).send({ error: "invalid_sale_id" });
+    const sale = await pool.query(
+      `SELECT s.id, s.receipt_number, s.customer_id, s.subtotal::text, s.discount::text,
+              s.tax::text, s.total::text, s.status, s.created_at,
+              COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.sale_id=s.id),0)::numeric(20,4)::text AS paid,
+              (s.total - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.sale_id=s.id),0))::numeric(20,4)::text AS due
+         FROM sales s WHERE s.id=$1`,
+      [id],
+    );
+    if (!sale.rowCount) return reply.code(404).send({ error: "sale_not_found" });
+    const [items, payments] = await Promise.all([
+      pool.query(
+        `SELECT si.id, si.product_id, pr.name AS product_name, si.quantity::text,
+                si.unit_price::text, si.line_total::text
+           FROM sale_items si JOIN products pr ON pr.id=si.product_id
+          WHERE si.sale_id=$1 ORDER BY si.id`, [id]),
+      pool.query(
+        "SELECT id, amount::text, method, reference, created_at FROM payments WHERE sale_id=$1 ORDER BY created_at",
+        [id]),
+    ]);
+    return { sale: sale.rows[0], items: items.rows, payments: payments.rows };
+  });
+
+  app.post("/api/v1/sales", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const body = request.body as Record<string, unknown> | null;
+    if (!body || !idem(body.idempotency_key) ||
+        (body.customer_id !== undefined && body.customer_id !== null && !uuid(body.customer_id)) ||
+        (body.discount !== undefined && !decimal(body.discount)) ||
+        (body.tax !== undefined && !decimal(body.tax)) ||
+        !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 100) {
+      return reply.code(400).send({ error: "invalid_sale" });
+    }
+    const items = body.items as Array<Record<string, unknown>>;
+    if (!items.every((item) => item && uuid(item.product_id) && decimal(item.quantity) &&
+        item.quantity !== "0" && decimal(item.unit_price)) ||
+        new Set(items.map((item) => item.product_id)).size !== items.length) {
+      return reply.code(400).send({ error: "invalid_sale_items" });
+    }
+    const payment = body.payment as Record<string, unknown> | undefined;
+    if (payment !== undefined && (!payment || !decimal(payment.amount) || payment.amount === "0" ||
+        !idem(payment.idempotency_key) ||
+        !["cash", "card", "bank", "mobile", "other"].includes(String(payment.method)) ||
+        (payment.reference !== undefined && payment.reference !== null &&
+          (typeof payment.reference !== "string" || payment.reference.length > 160)))) {
+      return reply.code(400).send({ error: "invalid_payment" });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const previous = await client.query(
+        "SELECT id, receipt_number, total::text, status, created_at FROM sales WHERE idempotency_key=$1",
+        [body.idempotency_key],
+      );
+      if (previous.rowCount) {
+        await client.query("COMMIT");
+        return { sale: previous.rows[0], duplicate: true };
+      }
+      if (body.customer_id) {
+        const customer = await client.query("SELECT id FROM customers WHERE id=$1 FOR SHARE", [body.customer_id]);
+        if (!customer.rowCount) {
+          await client.query("ROLLBACK");
+          return reply.code(400).send({ error: "customer_not_found" });
+        }
+      }
+
+      const saleItems = items as SaleItemInput[];
+      const productIds = saleItems.map((item) => item.product_id).sort();
+      const products = await client.query(
+        "SELECT id FROM products WHERE id=ANY($1::uuid[]) AND is_active=true ORDER BY id FOR UPDATE",
+        [productIds],
+      );
+      if (products.rowCount !== productIds.length) {
+        await client.query("ROLLBACK");
+        return reply.code(400).send({ error: "product_not_found_or_inactive" });
+      }
+
+      const totals: string[] = [];
+      for (const item of saleItems) {
+        const stock = await client.query(
+          "SELECT COALESCE(SUM(quantity_delta),0)::numeric(20,4)::text AS quantity FROM stock_movements WHERE product_id=$1",
+          [item.product_id],
+        );
+        const enough = await client.query(
+          "SELECT ($1::numeric <= $2::numeric) AS enough",
+          [item.quantity, stock.rows[0].quantity],
+        );
+        if (!enough.rows[0].enough) {
+          await client.query("ROLLBACK");
+          return reply.code(409).send({ error: "insufficient_stock", product_id: item.product_id,
+            available: stock.rows[0].quantity });
+        }
+        const line = await client.query(
+          "SELECT ($1::numeric * $2::numeric)::numeric(20,4)::text AS amount",
+          [item.quantity, item.unit_price],
+        );
+        totals.push(line.rows[0].amount);
+      }
+
+      const subtotal = await client.query(
+        "SELECT COALESCE(SUM(value::numeric),0)::numeric(20,4)::text AS amount FROM unnest($1::text[]) AS value",
+        [totals],
+      );
+      const discount = (body.discount as string | undefined) ?? "0";
+      const tax = (body.tax as string | undefined) ?? "0";
+      const calculated = await client.query(
+        `SELECT ($1::numeric - $2::numeric + $3::numeric)::numeric(20,4)::text AS total,
+                ($2::numeric <= $1::numeric) AS discount_valid`,
+        [subtotal.rows[0].amount, discount, tax],
+      );
+      if (!calculated.rows[0].discount_valid) {
+        await client.query("ROLLBACK");
+        return reply.code(400).send({ error: "discount_exceeds_subtotal" });
+      }
+      if (payment) {
+        const validPayment = await client.query(
+          "SELECT ($1::numeric <= $2::numeric) AS valid",
+          [payment.amount, calculated.rows[0].total],
+        );
+        if (!validPayment.rows[0].valid) {
+          await client.query("ROLLBACK");
+          return reply.code(400).send({ error: "payment_exceeds_sale_total" });
+        }
+      }
+
+      const saleId = randomUUID();
+      const receiptNumber = `SS-${new Date().toISOString().slice(0,10).replaceAll("-","")}-${saleId.slice(0,8).toUpperCase()}`;
+      const created = await client.query(
+        `INSERT INTO sales(id, receipt_number, customer_id, subtotal, discount, tax, total, idempotency_key)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         RETURNING id, receipt_number, customer_id, subtotal::text, discount::text, tax::text, total::text, status, created_at`,
+        [saleId, receiptNumber, body.customer_id ?? null, subtotal.rows[0].amount,
+          discount, tax, calculated.rows[0].total, body.idempotency_key],
+      );
+
+      for (let index = 0; index < saleItems.length; index++) {
+        const item = saleItems[index];
+        await client.query(
+          "INSERT INTO sale_items(sale_id, product_id, quantity, unit_price, line_total) VALUES ($1,$2,$3,$4,$5)",
+          [saleId, item.product_id, item.quantity, item.unit_price, totals[index]],
+        );
+        await client.query(
+          `INSERT INTO stock_movements(product_id, quantity_delta, reason, reference_id, idempotency_key)
+           VALUES ($1,('-' || $2)::numeric,'sale_posted',$3,$4)`,
+          [item.product_id, item.quantity, saleId, `${body.idempotency_key}:${item.product_id}`],
+        );
+      }
+
+      if (payment) {
+        await client.query(
+          "INSERT INTO payments(sale_id, amount, method, reference, idempotency_key) VALUES ($1,$2,$3,$4,$5)",
+          [saleId, payment.amount, payment.method, payment.reference ?? null, payment.idempotency_key],
+        );
+      }
+      await client.query(
+        "INSERT INTO audit_events(event_type, entity_type, entity_id, payload) VALUES ('sale.posted','sale',$1,$2::jsonb)",
+        [saleId, JSON.stringify({ receipt_number: receiptNumber, total: calculated.rows[0].total,
+          item_count: saleItems.length, payment_received: payment ? payment.amount : "0" })],
+      );
+      await client.query("COMMIT");
+      return reply.code(201).send({ sale: created.rows[0], duplicate: false });
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if ((error as { code?: string }).code === "23505") {
+        return reply.code(409).send({ error: "idempotency_conflict" });
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+}
