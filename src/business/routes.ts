@@ -21,6 +21,17 @@ const decimal = (value: unknown): value is string =>
 const idem = (value: unknown): value is string =>
   typeof value === "string" && /^[a-zA-Z0-9._:-]{12,120}$/.test(value);
 
+async function postPurchaseJournal(client: import("pg").PoolClient, purchaseId: string, amount: string, key: string): Promise<void> {
+  if (amount === "0") return;
+  const old = await client.query("SELECT source_id FROM journal_entries WHERE idempotency_key=$1", [key]);
+  if (old.rowCount) { if (old.rows[0].source_id !== purchaseId) throw new Error("purchase_journal_conflict"); return; }
+  const result = await client.query("SELECT code,id FROM chart_of_accounts WHERE code=ANY($1::text[]) AND is_active=true", [["1200","2000"]]);
+  const ids = new Map<string,string>(result.rows.map((r: {code:string;id:string}) => [r.code,r.id]));
+  if (!ids.has("1200") || !ids.has("2000")) throw new Error("accounting_accounts_not_seeded");
+  const entry = await client.query("INSERT INTO journal_entries(description,source_type,source_id,idempotency_key) VALUES($1,'purchase',$2,$3) RETURNING id", ["Purchase " + purchaseId,purchaseId,key]);
+  await client.query("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit,credit) VALUES($1,$2,'Inventory received',$3,0),($1,$4,'Supplier payable',0,$3)", [entry.rows[0].id,ids.get("1200"),amount,ids.get("2000")]);
+}
+
 export async function registerBusinessRoutes(app: FastifyInstance): Promise<void> {
   for (const table of ["customers", "suppliers"] as const) {
     const routeName = table;
