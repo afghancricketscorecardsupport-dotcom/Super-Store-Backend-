@@ -213,4 +213,81 @@ export async function registerSalesRoutes(app: FastifyInstance): Promise<void> {
       client.release();
     }
   });
+
+  app.post("/api/v1/sales/:id/payments", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const { id } = request.params as { id: string };
+    const body = request.body as Record<string, unknown> | null;
+    if (!uuid(id) || !body || !decimal(body.amount) || body.amount === "0" ||
+        !idem(body.idempotency_key) ||
+        !["cash", "card", "bank", "mobile", "other"].includes(String(body.method)) ||
+        (body.reference !== undefined && body.reference !== null &&
+          (typeof body.reference !== "string" || body.reference.length > 160))) {
+      return reply.code(400).send({ error: "invalid_payment" });
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const existing = await client.query(
+        "SELECT id, sale_id, amount::text, method, reference, created_at FROM payments WHERE idempotency_key=$1",
+        [body.idempotency_key],
+      );
+      if (existing.rowCount) {
+        if (existing.rows[0].sale_id !== id) {
+          await client.query("ROLLBACK");
+          return reply.code(409).send({ error: "idempotency_conflict" });
+        }
+        await client.query("COMMIT");
+        return { payment: existing.rows[0], duplicate: true };
+      }
+      const sale = await client.query(
+        "SELECT id, total::text, status FROM sales WHERE id=$1 FOR UPDATE",
+        [id],
+      );
+      if (!sale.rowCount) {
+        await client.query("ROLLBACK");
+        return reply.code(404).send({ error: "sale_not_found" });
+      }
+      if (sale.rows[0].status !== "posted") {
+        await client.query("ROLLBACK");
+        return reply.code(409).send({ error: "sale_not_payable" });
+      }
+      const balance = await client.query(
+        `SELECT (s.total - COALESCE(SUM(p.amount),0))::numeric(20,4)::text AS due
+           FROM sales s LEFT JOIN payments p ON p.sale_id=s.id
+          WHERE s.id=$1 GROUP BY s.id`,
+        [id],
+      );
+      const withinBalance = await client.query(
+        "SELECT ($1::numeric <= $2::numeric) AS valid",
+        [body.amount, balance.rows[0].due],
+      );
+      if (!withinBalance.rows[0].valid) {
+        await client.query("ROLLBACK");
+        return reply.code(409).send({ error: "payment_exceeds_outstanding_balance",
+          outstanding: balance.rows[0].due });
+      }
+      const inserted = await client.query(
+        `INSERT INTO payments(sale_id, amount, method, reference, idempotency_key)
+         VALUES ($1,$2,$3,$4,$5)
+         RETURNING id, sale_id, amount::text, method, reference, created_at`,
+        [id, body.amount, body.method, body.reference ?? null, body.idempotency_key],
+      );
+      await client.query(
+        "INSERT INTO audit_events(event_type, entity_type, entity_id, payload) VALUES ('sale.payment_received','sale',$1,$2::jsonb)",
+        [id, JSON.stringify({ amount: body.amount, method: body.method, payment_id: inserted.rows[0].id })],
+      );
+      await client.query("COMMIT");
+      return reply.code(201).send({ payment: inserted.rows[0], duplicate: false });
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if ((error as { code?: string }).code === "23505") {
+        return reply.code(409).send({ error: "idempotency_conflict" });
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
 }
