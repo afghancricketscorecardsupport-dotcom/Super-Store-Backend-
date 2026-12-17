@@ -1,0 +1,172 @@
+import { randomUUID, createHash } from "node:crypto";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { pool } from "../db/pool.js";
+
+const COOKIE_NAME = "super_store_session";
+const uuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v);
+const decimal = (v: unknown): v is string => typeof v === "string" && /^(?:0|[1-9]\d{0,15})(?:\.\d{1,4})?$/.test(v);
+const idem = (v: unknown): v is string => typeof v === "string" && /^[a-zA-Z0-9._:-]{12,120}$/.test(v);
+
+async function isOwner(request: FastifyRequest): Promise<boolean> {
+  const token = request.cookies[COOKIE_NAME];
+  if (!token || token.length > 128) return false;
+  const hash = createHash("sha256").update(token).digest("hex");
+  const result = await pool.query(
+    `SELECT 1 FROM owner_sessions JOIN owner_account ON owner_account.id=1
+      WHERE owner_sessions.token_hash=$1 AND owner_sessions.expires_at>now()`, [hash]);
+  return result.rowCount === 1;
+}
+
+export async function registerReturnsRoutes(app: FastifyInstance): Promise<void> {
+  app.get("/api/v1/sales/:id/returns", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const { id } = request.params as { id: string };
+    if (!uuid(id)) return reply.code(400).send({ error: "invalid_sale_id" });
+    const sale = await pool.query("SELECT id FROM sales WHERE id=$1", [id]);
+    if (!sale.rowCount) return reply.code(404).send({ error: "sale_not_found" });
+    const result = await pool.query(
+      `SELECT r.id, r.return_number, r.refund_amount::text, r.reason, r.created_at,
+              COALESCE(json_agg(json_build_object(
+                'sale_item_id', ri.sale_item_id, 'product_id', ri.product_id,
+                'quantity', ri.quantity::text, 'unit_price', ri.unit_price::text,
+                'line_total', ri.line_total::text
+              )) FILTER (WHERE ri.id IS NOT NULL), '[]'::json) AS items
+         FROM sale_returns r LEFT JOIN sale_return_items ri ON ri.return_id=r.id
+        WHERE r.sale_id=$1 GROUP BY r.id ORDER BY r.created_at DESC`, [id]);
+    return { items: result.rows };
+  });
+
+  app.post("/api/v1/sales/:id/returns", async (request, reply) => {
+    if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
+    const { id: saleId } = request.params as { id: string };
+    const body = request.body as Record<string, unknown> | null;
+    if (!uuid(saleId) || !body || !idem(body.idempotency_key) ||
+        (body.refund_amount !== undefined && !decimal(body.refund_amount)) ||
+        (body.reason !== undefined && body.reason !== null &&
+          (typeof body.reason !== "string" || body.reason.length > 500)) ||
+        !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 100) {
+      return reply.code(400).send({ error: "invalid_return" });
+    }
+    const items = body.items as Array<Record<string, unknown>>;
+    if (!items.every(x => x && uuid(x.sale_item_id) && decimal(x.quantity) && x.quantity !== "0") ||
+        new Set(items.map(x => x.sale_item_id)).size !== items.length) {
+      return reply.code(400).send({ error: "invalid_return_items" });
+    }
+    const refundAmount = (body.refund_amount as string | undefined) ?? "0";
+    const refund = body.refund as Record<string, unknown> | undefined;
+    if (refundAmount !== "0" && (!refund || !idem(refund.idempotency_key) ||
+        !["cash", "card", "bank", "mobile", "other"].includes(String(refund.method)) ||
+        (refund.reference !== undefined && refund.reference !== null &&
+          (typeof refund.reference !== "string" || refund.reference.length > 160)))) {
+      return reply.code(400).send({ error: "refund_method_and_idempotency_key_required" });
+    }
+    if (refundAmount === "0" && refund !== undefined) {
+      return reply.code(400).send({ error: "refund_details_without_refund_amount" });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const previous = await client.query(
+        "SELECT id, return_number, refund_amount::text, created_at FROM sale_returns WHERE idempotency_key=$1",
+        [body.idempotency_key]);
+      if (previous.rowCount) {
+        await client.query("COMMIT");
+        return { sale_return: previous.rows[0], duplicate: true };
+      }
+      const sale = await client.query(
+        "SELECT id, total::text, status FROM sales WHERE id=$1 FOR UPDATE", [saleId]);
+      if (!sale.rowCount) {
+        await client.query("ROLLBACK");
+        return reply.code(404).send({ error: "sale_not_found" });
+      }
+      if (sale.rows[0].status !== "posted") {
+        await client.query("ROLLBACK");
+        return reply.code(409).send({ error: "sale_not_returnable" });
+      }
+
+      const lines: Array<{ sale_item_id: string; product_id: string; quantity: string; unit_price: string; line_total: string }> = [];
+      for (const item of items) {
+        const original = await client.query(
+          `SELECT si.id, si.product_id, si.quantity::text, si.unit_price::text,
+                  (si.quantity-COALESCE((SELECT SUM(ri.quantity) FROM sale_return_items ri WHERE ri.sale_item_id=si.id),0))::numeric(20,4)::text AS returnable
+             FROM sale_items si WHERE si.id=$1 AND si.sale_id=$2 FOR UPDATE`,
+          [item.sale_item_id, saleId]);
+        if (!original.rowCount) {
+          await client.query("ROLLBACK");
+          return reply.code(400).send({ error: "sale_item_not_found", sale_item_id: item.sale_item_id });
+        }
+        const available = await client.query(
+          "SELECT ($1::numeric <= $2::numeric) AS valid",
+          [item.quantity, original.rows[0].returnable]);
+        if (!available.rows[0].valid) {
+          await client.query("ROLLBACK");
+          return reply.code(409).send({ error: "return_quantity_exceeds_sold_quantity",
+            sale_item_id: item.sale_item_id, returnable: original.rows[0].returnable });
+        }
+        const line = await client.query(
+          "SELECT ($1::numeric*$2::numeric)::numeric(20,4)::text AS amount",
+          [item.quantity, original.rows[0].unit_price]);
+        lines.push({ sale_item_id: item.sale_item_id, product_id: original.rows[0].product_id,
+          quantity: item.quantity as string, unit_price: original.rows[0].unit_price, line_total: line.rows[0].amount });
+      }
+      const returnedValue = await client.query(
+        "SELECT COALESCE(SUM(value::numeric),0)::numeric(20,4)::text AS amount FROM unnest($1::text[]) AS value",
+        [lines.map(x => x.line_total)]);
+      const refundWithinReturn = await client.query(
+        "SELECT ($1::numeric <= $2::numeric) AS valid", [refundAmount, returnedValue.rows[0].amount]);
+      if (!refundWithinReturn.rows[0].valid) {
+        await client.query("ROLLBACK");
+        return reply.code(400).send({ error: "refund_exceeds_return_value", return_value: returnedValue.rows[0].amount });
+      }
+      if (refundAmount !== "0") {
+        const paid = await client.query(
+          `SELECT (COALESCE((SELECT SUM(amount) FROM payments WHERE sale_id=$1),0)
+                    -COALESCE((SELECT SUM(sr.refund_amount) FROM sale_returns sr WHERE sr.sale_id=$1),0))::numeric(20,4)::text AS refundable`,
+          [saleId]);
+        const validRefund = await client.query(
+          "SELECT ($1::numeric <= $2::numeric) AS valid", [refundAmount, paid.rows[0].refundable]);
+        if (!validRefund.rows[0].valid) {
+          await client.query("ROLLBACK");
+          return reply.code(409).send({ error: "refund_exceeds_net_payments", refundable: paid.rows[0].refundable });
+        }
+      }
+
+      const returnId = randomUUID();
+      const returnNumber = `SR-${new Date().toISOString().slice(0,10).replaceAll("-","")}-${returnId.slice(0,8).toUpperCase()}`;
+      const created = await client.query(
+        `INSERT INTO sale_returns(id,sale_id,return_number,refund_amount,reason,idempotency_key)
+         VALUES($1,$2,$3,$4,$5,$6)
+         RETURNING id, sale_id, return_number, refund_amount::text, reason, created_at`,
+        [returnId, saleId, returnNumber, refundAmount, body.reason ?? null, body.idempotency_key]);
+      const productIds = [...new Set(lines.map(x => x.product_id))].sort();
+      await client.query("SELECT id FROM products WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", [productIds]);
+      for (const line of lines) {
+        await client.query(
+          "INSERT INTO sale_return_items(return_id,sale_item_id,product_id,quantity,unit_price,line_total) VALUES($1,$2,$3,$4,$5,$6)",
+          [returnId, line.sale_item_id, line.product_id, line.quantity, line.unit_price, line.line_total]);
+        await client.query(
+          `INSERT INTO stock_movements(product_id,quantity_delta,reason,reference_id,idempotency_key)
+           VALUES($1,$2::numeric,'sale_return',$3,$4)`,
+          [line.product_id, line.quantity, returnId, `${body.idempotency_key}:${line.product_id}`]);
+      }
+      if (refundAmount !== "0" && refund) {
+        await client.query(
+          "INSERT INTO sale_refunds(sale_return_id,amount,method,reference,idempotency_key) VALUES($1,$2,$3,$4,$5)",
+          [returnId, refundAmount, refund.method, refund.reference ?? null, refund.idempotency_key]);
+      }
+      await client.query(
+        "INSERT INTO audit_events(event_type,entity_type,entity_id,payload) VALUES('sale.returned','sale',$1,$2::jsonb)",
+        [saleId, JSON.stringify({ return_number: returnNumber, refund_amount: refundAmount,
+          returned_value: returnedValue.rows[0].amount, item_count: lines.length })]);
+      await client.query("COMMIT");
+      return reply.code(201).send({ sale_return: created.rows[0], duplicate: false });
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if ((error as { code?: string }).code === "23505") return reply.code(409).send({ error: "idempotency_conflict" });
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+}
