@@ -78,3 +78,15 @@ The committed migrations define singleton owner/store records, foundational cata
 - Product money fields are accepted as decimal strings to avoid binary floating-point input.
 - First-owner setup now requires the `x-owner-setup-secret` header matching `OWNER_SETUP_SECRET`; do not expose this secret in the dashboard or client bundle.
 - These routes and migrations are committed to GitHub. No CI run result was returned for the latest commits, and no live database migration or deployment has been performed.
+
+
+## Business data APIs added
+
+- Categories: `GET/POST /api/v1/categories`.
+- Suppliers: `GET/POST /api/v1/suppliers`.
+- Customers: `GET/POST /api/v1/customers`.
+- Purchasing: `GET/POST /api/v1/purchases`.
+- Migration `0003_purchasing` adds purchases and purchase_items with decimal numeric columns and unique idempotency keys.
+- Receiving a purchase inserts purchase lines, stock movements and an audit event in one PostgreSQL transaction. Duplicate product lines in one purchase request are rejected to keep per-product movement idempotency unambiguous.
+- These APIs require the single owner's valid session. Decimal quantities and monetary values are accepted as strings.
+- CI/build, database migration execution and live API tests remain unverified; do not treat this as production-ready yet.
