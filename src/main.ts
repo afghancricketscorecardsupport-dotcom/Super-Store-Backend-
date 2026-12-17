@@ -5,6 +5,7 @@ import rateLimit from "@fastify/rate-limit";
 import { pool } from "./db/pool.js";
 import { registerAuthRoutes } from "./auth/routes.js";
 import { registerInventoryRoutes } from "./inventory/routes.js";
+import { registerBusinessRoutes } from "./business/routes.js";
 
 const app = Fastify({
   logger: {
@@ -21,6 +22,7 @@ await app.register(cookie);
 await app.register(rateLimit, { global: false });
 await registerAuthRoutes(app);
 await registerInventoryRoutes(app);
+await registerBusinessRoutes(app);
 
 app.get("/health", async () => ({
   status: "ok",
