@@ -386,6 +386,170 @@ async function run(): Promise<void> {
         `,
       },
 
+      {
+        version: "0011_multi_tenant_foundation",
+        sql: `
+          CREATE TABLE IF NOT EXISTS organizations (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            name text NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 180),
+            slug text NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9][a-z0-9-]{2,62}
+    for (const item of migrations) {
+      const existing = await client.query(
+        "SELECT 1 FROM schema_migrations WHERE version = $1",
+        [item.version],
+      );
+      if (existing.rowCount === 0) {
+        if (item.version === "0001_initial_foundation") {
+          await client.query("CREATE EXTENSION IF NOT EXISTS pgcrypto");
+        }
+        await client.query(item.sql);
+        await client.query("INSERT INTO schema_migrations(version) VALUES ($1)", [item.version]);
+        console.log(`Applied migration: ${item.version}`);
+      }
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+    await pool.end();
+  }
+}
+
+run().catch((error: unknown) => {
+  console.error("Database migration failed", error);
+  process.exitCode = 1;
+});
+),
+            status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended','closed')),
+            base_currency char(3) NOT NULL DEFAULT 'AFN', locale text NOT NULL DEFAULT 'ps-AF',
+            timezone text NOT NULL DEFAULT 'Asia/Kabul', settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+            created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+          );
+          INSERT INTO organizations(name,slug) VALUES ('Legacy Super Store','legacy-super-store') ON CONFLICT (slug) DO NOTHING;
+          CREATE TABLE IF NOT EXISTS organization_owners (
+            organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+            owner_account_id smallint NOT NULL REFERENCES owner_account(id) ON DELETE RESTRICT,
+            is_primary boolean NOT NULL DEFAULT true, created_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id,owner_account_id)
+          );
+          INSERT INTO organization_owners(organization_id,owner_account_id) SELECT id,1 FROM organizations WHERE slug='legacy-super-store' AND EXISTS (SELECT 1 FROM owner_account WHERE id=1) ON CONFLICT DO NOTHING;
+          ALTER TABLE owner_sessions ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE owner_sessions SET organization_id=(SELECT id FROM organizations WHERE slug='legacy-super-store') WHERE organization_id IS NULL;
+          ALTER TABLE owner_sessions ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS owner_sessions_organization_idx ON owner_sessions(organization_id,expires_at DESC);
+          ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE store_settings SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND store_settings.organization_id IS NULL;
+          ALTER TABLE store_settings ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS store_settings_organization_idx ON store_settings(organization_id);
+
+          ALTER TABLE categories ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE categories SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND categories.organization_id IS NULL;
+          ALTER TABLE categories ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS categories_organization_idx ON categories(organization_id);
+
+          ALTER TABLE products ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE products SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND products.organization_id IS NULL;
+          ALTER TABLE products ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS products_organization_idx ON products(organization_id);
+
+          ALTER TABLE customers ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE customers SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND customers.organization_id IS NULL;
+          ALTER TABLE customers ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS customers_organization_idx ON customers(organization_id);
+
+          ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE suppliers SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND suppliers.organization_id IS NULL;
+          ALTER TABLE suppliers ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS suppliers_organization_idx ON suppliers(organization_id);
+
+          ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE stock_movements SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND stock_movements.organization_id IS NULL;
+          ALTER TABLE stock_movements ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS stock_movements_organization_idx ON stock_movements(organization_id);
+
+          ALTER TABLE sales ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE sales SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND sales.organization_id IS NULL;
+          ALTER TABLE sales ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS sales_organization_idx ON sales(organization_id);
+
+          ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE sale_items SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND sale_items.organization_id IS NULL;
+          ALTER TABLE sale_items ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS sale_items_organization_idx ON sale_items(organization_id);
+
+          ALTER TABLE payments ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE payments SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND payments.organization_id IS NULL;
+          ALTER TABLE payments ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS payments_organization_idx ON payments(organization_id);
+
+          ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE audit_events SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND audit_events.organization_id IS NULL;
+          ALTER TABLE audit_events ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS audit_events_organization_idx ON audit_events(organization_id);
+
+          ALTER TABLE purchases ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE purchases SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND purchases.organization_id IS NULL;
+          ALTER TABLE purchases ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS purchases_organization_idx ON purchases(organization_id);
+
+          ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE purchase_items SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND purchase_items.organization_id IS NULL;
+          ALTER TABLE purchase_items ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS purchase_items_organization_idx ON purchase_items(organization_id);
+
+          ALTER TABLE sale_returns ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE sale_returns SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND sale_returns.organization_id IS NULL;
+          ALTER TABLE sale_returns ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS sale_returns_organization_idx ON sale_returns(organization_id);
+
+          ALTER TABLE sale_return_items ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE sale_return_items SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND sale_return_items.organization_id IS NULL;
+          ALTER TABLE sale_return_items ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS sale_return_items_organization_idx ON sale_return_items(organization_id);
+
+          ALTER TABLE sale_refunds ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE sale_refunds SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND sale_refunds.organization_id IS NULL;
+          ALTER TABLE sale_refunds ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS sale_refunds_organization_idx ON sale_refunds(organization_id);
+
+          ALTER TABLE cash_register_sessions ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE cash_register_sessions SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND cash_register_sessions.organization_id IS NULL;
+          ALTER TABLE cash_register_sessions ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS cash_register_sessions_organization_idx ON cash_register_sessions(organization_id);
+
+          ALTER TABLE cash_register_entries ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE cash_register_entries SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND cash_register_entries.organization_id IS NULL;
+          ALTER TABLE cash_register_entries ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS cash_register_entries_organization_idx ON cash_register_entries(organization_id);
+
+          ALTER TABLE expenses ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE expenses SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND expenses.organization_id IS NULL;
+          ALTER TABLE expenses ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS expenses_organization_idx ON expenses(organization_id);
+
+          ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE chart_of_accounts SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND chart_of_accounts.organization_id IS NULL;
+          ALTER TABLE chart_of_accounts ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS chart_of_accounts_organization_idx ON chart_of_accounts(organization_id);
+
+          ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE journal_entries SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND journal_entries.organization_id IS NULL;
+          ALTER TABLE journal_entries ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS journal_entries_organization_idx ON journal_entries(organization_id);
+
+          ALTER TABLE journal_lines ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE journal_lines SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND journal_lines.organization_id IS NULL;
+          ALTER TABLE journal_lines ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS journal_lines_organization_idx ON journal_lines(organization_id);
+
+          ALTER TABLE supplier_payments ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES organizations(id) ON DELETE RESTRICT;
+          UPDATE supplier_payments SET organization_id=legacy.id FROM organizations legacy WHERE legacy.slug='legacy-super-store' AND supplier_payments.organization_id IS NULL;
+          ALTER TABLE supplier_payments ALTER COLUMN organization_id SET NOT NULL;
+          CREATE INDEX IF NOT EXISTS supplier_payments_organization_idx ON supplier_payments(organization_id);
+        `,
+      },
     ];
     for (const item of migrations) {
       const existing = await client.query(
