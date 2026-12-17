@@ -5,7 +5,7 @@
 **Default branch:** main
 
 ## Verified state
-The repository initially contained only a README. A Fastify + TypeScript API starter and this audit have since been committed. PostgreSQL, migrations and application modules are not yet configured; build and integration tests have not yet been run.
+The repository initially contained only a README. A Fastify + TypeScript API starter and this audit have since been committed. A PostgreSQL connection pool, readiness check and first schema migration have been committed. The migration has not been executed against a live database; build and integration tests have not yet been run.
 
 ## Confirmed product decision: single-owner system
 The system is operated by **one owner/operator only**. Do not implement multi-user administration, employee login accounts, roles, permission matrices, invitations, memberships, or team management.
@@ -56,12 +56,12 @@ This is a planning inventory, not an executed schema. Do not add roles, permissi
 - Automated tests for concurrency, stock invariants and balanced accounting
 
 ## Next steps
-1. Configure PostgreSQL and migrations.
-2. Implement single-owner authentication and store settings.
-3. Build products, inventory and transactional POS.
+1. Connect a PostgreSQL instance and execute `npm run db:migrate`.
+2. Implement secure single-owner authentication and account bootstrap.
+3. Add tested product and inventory APIs, then transactional POS.
 4. Add purchasing, customer balances, cash and accounting.
 5. Publish OpenAPI contract for dashboard integration.
 6. Add offline sync after core online invariants are tested.
 
 ## Limitations
-This document describes intended architecture and verified starter state. It does not claim that database modules, tests or deployment are complete.
+The initial schema migration defines the singleton owner/store records and foundational catalog, stock, sales, payment and audit tables. It is committed but not yet applied to a database. This document does not claim authentication, business APIs, tests or deployment are complete.
