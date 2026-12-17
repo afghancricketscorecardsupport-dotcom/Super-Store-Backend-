@@ -102,3 +102,12 @@ The committed migrations define singleton owner/store records, foundational cata
 - Implementation is committed but not yet build-tested, integration-tested, migrated against a live database, or deployed. Production readiness is not claimed.
 
 - Added `POST /api/v1/sales/:id/payments` to receive later customer settlements against outstanding sale balances. The route locks the sale row, calculates the remaining balance from payment records, rejects overpayment and non-posted sales, records the payment and audit event atomically, and enforces an idempotency key.
+
+
+## Sales returns and refunds API added
+
+- Migration `0004_sales_returns` adds sale return headers, return lines and cash refund records with decimal numeric amounts and unique idempotency keys.
+- Added owner-authenticated `GET /api/v1/sales/:id/returns` and `POST /api/v1/sales/:id/returns`.
+- Return posting locks the original sale and sale lines, prevents returning more than the unreturned sold quantity, values returned items using their original sale unit price, and adds returned quantities back through append-only stock movements.
+- Optional refunds are capped by both the returned goods value and net payments received on the original sale. Refund records and audit events are committed atomically with the return.
+- These changes are committed but remain unverified by build, automated integration tests, or live database migration. No production deployment is claimed.
