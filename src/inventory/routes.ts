@@ -177,7 +177,7 @@ export async function registerInventoryRoutes(app: FastifyInstance): Promise<voi
     if (!(await isOwner(request))) return reply.code(401).send({ error: "unauthenticated" });
     const query = request.query as { as_of?: string; category_id?: string };
     const validDate = (value: unknown): value is string =>
-      typeof value === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(value);
+      typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
     if ((query.as_of && !validDate(query.as_of)) ||
         (query.category_id && !/^[0-9a-f-]{36}$/i.test(query.category_id))) {
       return reply.code(400).send({ error: "invalid_report_filter" });
