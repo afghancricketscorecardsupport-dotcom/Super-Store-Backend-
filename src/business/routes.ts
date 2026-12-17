@@ -144,6 +144,7 @@ export async function registerBusinessRoutes(app: FastifyInstance): Promise<void
           [item.product_id, item.quantity, item.unit_cost, purchaseId, `${body.idempotency_key}:${item.product_id}`],
         );
       }
+      await postPurchaseJournal(client, purchaseId, subtotal.rows[0].amount, "purchase-journal:" + String(body.idempotency_key));
       await client.query(
         "INSERT INTO audit_events(event_type, entity_type, entity_id, payload) VALUES ('purchase.received','purchase',$1,$2::jsonb)",
         [purchaseId, JSON.stringify({ subtotal: subtotal.rows[0].amount, item_count: items.length })],
