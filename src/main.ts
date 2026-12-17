@@ -13,19 +13,49 @@ import { registerExpenseRoutes } from "./expenses/routes.js";
 import { registerAccountingRoutes } from "./accounting/routes.js";
 import { registerReportRoutes } from "./reports/routes.js";
 
+const configuredOrigins = (process.env.CORS_ORIGIN ?? "")
+  .split(",")
+  .map((value) => value.trim())
+  .filter(Boolean);
+const allowedOrigins = new Set(configuredOrigins.map((value) => {
+  let parsed: URL;
+  try { parsed = new URL(value); } catch { throw new Error(`Invalid CORS_ORIGIN entry: ${value}`); }
+  if (parsed.origin !== value || !["http:", "https:"].includes(parsed.protocol)) {
+    throw new Error(`CORS_ORIGIN entries must be exact http(s) origins without paths: ${value}`);
+  }
+  return parsed.origin;
+}));
+
+if (process.env.NODE_ENV === "production") {
+  if (allowedOrigins.size === 0) throw new Error("CORS_ORIGIN must contain the exact Dashboard origin in production.");
+  if (allowedOrigins.has("*")) throw new Error("Wildcard CORS origins are not allowed in production.");
+}
+
 const app = Fastify({
   logger: {
     level: process.env.LOG_LEVEL ?? "info",
-    redact: ["req.headers.authorization", "req.headers.cookie"],
+    redact: ["req.headers.authorization", "req.headers.cookie", "req.headers.x-owner-setup-secret"],
   },
 });
 
 await app.register(cors, {
-  origin: process.env.CORS_ORIGIN?.split(",").map((value) => value.trim()) ?? false,
+  origin: [...allowedOrigins],
   credentials: true,
 });
 await app.register(cookie);
 await app.register(rateLimit, { global: false });
+
+// Browser-origin validation protects cookie-authenticated mutations against CSRF.
+// Non-browser clients without an Origin header remain usable; browser requests with
+// an Origin must match the explicit CORS allowlist.
+app.addHook("onRequest", async (request, reply) => {
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
+  const origin = request.headers.origin;
+  if (origin && !allowedOrigins.has(origin)) {
+    return reply.code(403).send({ error: "origin_not_allowed" });
+  }
+});
+
 await registerAuthRoutes(app);
 await registerInventoryRoutes(app);
 await registerBusinessRoutes(app);
