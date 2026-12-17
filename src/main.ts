@@ -1,6 +1,9 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
+import cookie from "@fastify/cookie";
+import rateLimit from "@fastify/rate-limit";
 import { pool } from "./db/pool.js";
+import { registerAuthRoutes } from "./auth/routes.js";
 
 const app = Fastify({
   logger: {
@@ -11,12 +14,16 @@ const app = Fastify({
 
 await app.register(cors, {
   origin: process.env.CORS_ORIGIN?.split(",").map((value) => value.trim()) ?? false,
+  credentials: true,
 });
+await app.register(cookie);
+await app.register(rateLimit, { global: false });
+await registerAuthRoutes(app);
 
 app.get("/health", async () => ({
   status: "ok",
   service: "super-store-api",
-  version: "0.2.0",
+  version: "0.3.0",
 }));
 
 app.get("/ready", async (_request, reply) => {
