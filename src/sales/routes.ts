@@ -34,7 +34,8 @@ async function postCustomerPaymentJournal(client: import("pg").PoolClient, saleI
   await client.query("INSERT INTO journal_lines(journal_entry_id,account_id,description,debit,credit) VALUES($1,$2,'Payment received',$3,0),($1,$4,'Accounts receivable settled',0,$3)", [entry.rows[0].id,ids.get(code),amount,ids.get("1100")]);
 }
 async function postSaleJournal(client: import("pg").PoolClient, args: { sourceType: string; sourceId: string; idempotencyKey: string; description: string; total: string; revenue: string; tax: string; paymentAmount: string; paymentMethod?: string }): Promise<void> {
-  if (args.total === "0") return;
+  const cogs = await client.query("SELECT COALESCE(SUM(quantity*unit_cost),0)::numeric(20,4)::text AS amount FROM sale_items WHERE sale_id=$1", [args.sourceId]);
+  if (args.total === "0" && cogs.rows[0].amount === "0.0000") return;
   const existing = await client.query("SELECT source_id FROM journal_entries WHERE idempotency_key=$1", [args.idempotencyKey]);
   if (existing.rowCount) { if (existing.rows[0].source_id !== args.sourceId) throw new Error("accounting_idempotency_conflict"); return; }
   const codes = ["1100","1200","4000","2100","5000","1000","1010","1020","1030","1040"];
@@ -48,7 +49,6 @@ async function postSaleJournal(client: import("pg").PoolClient, args: { sourceTy
   if (due.rows[0].amount !== "0.0000") lines.push({code:"1100",debit:due.rows[0].amount,credit:"0",description:"Customer receivable"});
   if (args.revenue !== "0") lines.push({code:"4000",debit:"0",credit:args.revenue,description:"Sales revenue"});
   if (args.tax !== "0") lines.push({code:"2100",debit:"0",credit:args.tax,description:"Tax payable"});
-  const cogs = await client.query("SELECT COALESCE(SUM(quantity*unit_cost),0)::numeric(20,4)::text AS amount FROM sale_items WHERE sale_id=$1", [args.sourceId]);
   if (cogs.rows[0].amount !== "0.0000") {
     lines.push({code:"5000",debit:cogs.rows[0].amount,credit:"0",description:"Cost of goods sold"});
     lines.push({code:"1200",debit:"0",credit:cogs.rows[0].amount,description:"Inventory issued"});
