@@ -4,7 +4,7 @@ import { pool } from "../db/pool.js";
 
 const COOKIE_NAME = "super_store_session";
 const decimal = (v: unknown): v is string =>
-  typeof v === "string" && /^(?:0|[1-9]\\d{0,15})(?:\\.\\d{1,4})?$/.test(v);
+  typeof v === "string" && /^(?:0|[1-9]\d{0,15})(?:\.\d{1,4})?$/.test(v);
 const idem = (v: unknown): v is string =>
   typeof v === "string" && /^[a-zA-Z0-9._:-]{12,120}$/.test(v);
 
@@ -19,7 +19,7 @@ async function isOwner(request: FastifyRequest): Promise<boolean> {
 }
 
 const totalsSql = `
-  SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE 0 END),0)::numeric(20,4)::text AS cash_in,
+  SELECT COALESCE(SUM(CASE WHEN entry_type<>'opening_float' AND direction='in' THEN amount ELSE 0 END),0)::numeric(20,4)::text AS cash_in,
          COALESCE(SUM(CASE WHEN direction='out' THEN amount ELSE 0 END),0)::numeric(20,4)::text AS cash_out
     FROM cash_register_entries WHERE session_id=$1`;
 
@@ -32,7 +32,7 @@ export async function registerCashRegisterRoutes(app: FastifyInstance): Promise<
               (s.opening_amount::numeric+t.cash_in::numeric-t.cash_out::numeric)::numeric(20,4)::text AS expected_cash
          FROM cash_register_sessions s
          CROSS JOIN LATERAL (
-           SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE 0 END),0)::numeric(20,4)::text AS cash_in,
+           SELECT COALESCE(SUM(CASE WHEN entry_type<>'opening_float' AND direction='in' THEN amount ELSE 0 END),0)::numeric(20,4)::text AS cash_in,
                   COALESCE(SUM(CASE WHEN direction='out' THEN amount ELSE 0 END),0)::numeric(20,4)::text AS cash_out
              FROM cash_register_entries WHERE session_id=s.id
          ) t
@@ -49,7 +49,7 @@ export async function registerCashRegisterRoutes(app: FastifyInstance): Promise<
               COALESCE(t.cash_out,0)::numeric(20,4)::text AS cash_out
          FROM cash_register_sessions s
          LEFT JOIN LATERAL (
-           SELECT SUM(CASE WHEN direction='in' THEN amount ELSE 0 END) AS cash_in,
+           SELECT SUM(CASE WHEN entry_type<>'opening_float' AND direction='in' THEN amount ELSE 0 END) AS cash_in,
                   SUM(CASE WHEN direction='out' THEN amount ELSE 0 END) AS cash_out
              FROM cash_register_entries WHERE session_id=s.id
          ) t ON true
