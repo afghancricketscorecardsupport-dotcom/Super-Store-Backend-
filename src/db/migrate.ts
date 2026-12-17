@@ -126,6 +126,17 @@ async function run(): Promise<void> {
     const migrations: Array<{ version: string; sql: string }> = [
       { version: "0001_initial_foundation", sql: migration },
       {
+        version: "0002_owner_sessions",
+        sql: `
+          CREATE TABLE IF NOT EXISTS owner_sessions (
+            token_hash char(64) PRIMARY KEY,
+            expires_at timestamptz NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS owner_sessions_expires_idx
+            ON owner_sessions(expires_at);
+        `,
+      },      {
         version: "0003_purchasing",
         sql: `
           CREATE TABLE IF NOT EXISTS purchases (
@@ -150,18 +161,7 @@ async function run(): Promise<void> {
           CREATE INDEX IF NOT EXISTS purchase_items_purchase_idx ON purchase_items(purchase_id);
         `,
       },
-      {
-        version: "0002_owner_sessions",
-        sql: `
-          CREATE TABLE IF NOT EXISTS owner_sessions (
-            token_hash char(64) PRIMARY KEY,
-            expires_at timestamptz NOT NULL,
-            created_at timestamptz NOT NULL DEFAULT now()
-          );
-          CREATE INDEX IF NOT EXISTS owner_sessions_expires_idx
-            ON owner_sessions(expires_at);
-        `,
-      },
+
     ];
     for (const item of migrations) {
       const existing = await client.query(
