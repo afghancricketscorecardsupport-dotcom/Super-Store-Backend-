@@ -69,7 +69,8 @@ export async function registerBusinessRoutes(app: FastifyInstance): Promise<void
     }
     const items = body.items as Array<Record<string, unknown>>;
     if (!items.every((item) => item && uuid(item.product_id) && decimal(item.quantity) &&
-        item.quantity !== "0" && decimal(item.unit_cost))) {
+        item.quantity !== "0" && decimal(item.unit_cost)) ||
+        new Set(items.map((item) => item.product_id)).size !== items.length) {
       return reply.code(400).send({ error: "invalid_purchase_items" });
     }
     const client = await pool.connect();
