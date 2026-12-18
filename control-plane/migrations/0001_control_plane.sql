@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS company_infrastructure (
   schema_version text,
   deployment_status text NOT NULL DEFAULT 'not_created'
     CHECK (deployment_status IN ('not_created','creating','ready','updating','failed','suspended','deleting')),
+  provisioning_stage text NOT NULL DEFAULT 'pending'
+    CHECK (provisioning_stage IN ('pending','provisioning_database','provisioning_backend','migrating','verifying','active','retryable_failed','failed','cancelled')),
   last_health_check_at timestamptz,
   last_error_code text,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -46,7 +48,7 @@ CREATE TABLE IF NOT EXISTS provisioning_jobs (
   company_id uuid NOT NULL REFERENCES platform_companies(id) ON DELETE RESTRICT,
   operation text NOT NULL CHECK (operation IN ('provision','deploy','migrate','health_check','suspend','resume','backup','restore','offboard')),
   status text NOT NULL DEFAULT 'queued'
-    CHECK (status IN ('queued','running','succeeded','retryable_failure','permanent_failure','cancelled')),
+    CHECK (status IN ('queued','running','succeeded','retryable_failed','permanent_failure','cancelled')),
   idempotency_key text NOT NULL UNIQUE,
   attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
   max_attempts integer NOT NULL DEFAULT 5 CHECK (max_attempts BETWEEN 1 AND 20),
