@@ -1,4 +1,5 @@
 import { pool } from "./pool.js";
+import { organizationIdentityMigration } from "./organization-identity-migration.js";
 
 const migration = `
 CREATE TABLE IF NOT EXISTS owner_account (
@@ -386,6 +387,10 @@ async function run(): Promise<void> {
         `,
       },
 
+      {
+        version: "0011_organization_identity",
+        sql: organizationIdentityMigration,
+      },
     ];
     for (const item of migrations) {
       const existing = await client.query(

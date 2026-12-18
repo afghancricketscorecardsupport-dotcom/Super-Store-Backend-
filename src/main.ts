@@ -4,6 +4,7 @@ import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import { pool } from "./db/pool.js";
 import { registerAuthRoutes } from "./auth/routes.js";
+import { registerOrganizationRoutes } from "./organizations/routes.js";
 import { registerInventoryRoutes } from "./inventory/routes.js";
 import { registerBusinessRoutes } from "./business/routes.js";
 import { registerSalesRoutes } from "./sales/routes.js";
@@ -57,6 +58,9 @@ app.addHook("onRequest", async (request, reply) => {
 });
 
 await registerAuthRoutes(app);
+// Organization identity endpoints are intentionally separate from legacy owner auth.
+// Tenant business-data routes remain disabled until every query is tenant-scoped and RLS-tested.
+await registerOrganizationRoutes(app);
 await registerInventoryRoutes(app);
 await registerBusinessRoutes(app);
 await registerSalesRoutes(app);
