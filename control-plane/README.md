@@ -30,3 +30,19 @@ Suggested order for a provision job:
 8. On failure, mark the job retryable or permanent and leave the company inactive. Cleanup only resources tagged with the same company ID and provisioning operation ID.
 
 No provider adapter is implemented by this schema alone. Provider credentials, resource creation, and production provisioning must be implemented and tested separately.
+
+## Pure provisioning state machine
+
+`src/domain/provisioning.mjs` defines allowed company/job transitions, stable
+operation idempotency keys, and an allow-listed public job summary. It has no
+database or provider access by design.
+
+Run its isolated unit tests from the repository root:
+
+```sh
+node --test control-plane/test/provisioning.test.mjs
+```
+
+A production worker must still add transactional job claiming, persistent
+state updates, provider adapters, secret-manager integration, observability,
+and integration tests before it can provision any company infrastructure.
