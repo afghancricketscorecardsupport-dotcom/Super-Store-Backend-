@@ -66,3 +66,12 @@ Run all isolated control-plane tests:
 ```sh
 node --test control-plane/test/*.test.mjs
 ```
+
+## Persistence mapping
+
+Keep the customer-facing company lifecycle (`pending`, `provisioning`,
+`active`, etc.) separate from the technical `company_infrastructure.provisioning_stage`.
+The worker's technical stages belong in `provisioning_stage`; the repository
+adapter must map `retryable_failed` to the matching schema value. Job statuses
+use the same `retryable_failed` spelling as the domain state machine. Do not
+mark the platform company active until the worker's final health check passes.
