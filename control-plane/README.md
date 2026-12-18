@@ -1,0 +1,32 @@
+# Control plane foundation
+
+This directory is for a separately deployed platform control plane and a separately provisioned control-plane PostgreSQL database.
+
+## Non-negotiable boundary
+
+- This database contains company registry, licensing, deployment references, provisioning jobs, and audit metadata only.
+- It must never contain company products, stock, customers, sales, payments, accounting entries, or receipts.
+- `backend_secret_ref` and `database_secret_ref` are secret-manager reference identifiers only. Never store raw tokens, passwords, or connection strings in these columns.
+- Each company receives a distinct backend service and distinct PostgreSQL instance/database. The company backend receives only its own database credential.
+- The control plane must not proxy normal business API traffic or share its DB connection pool with a company backend.
+
+## Migration
+
+Apply `migrations/0001_control_plane.sql` only to a newly created, dedicated control-plane PostgreSQL database. Do not apply it to the current prototype database or any company's business database.
+
+## Provisioning job contract
+
+The worker must claim queued jobs transactionally (for PostgreSQL, use `FOR UPDATE SKIP LOCKED`), enforce the unique idempotency key, and make every provider operation retry-safe. Store provider resource IDs and secret references only after successful creation. Never log provider credentials or connection strings.
+
+Suggested order for a provision job:
+
+1. Create a dedicated database/project.
+2. Create a least-privilege database credential and store it in the secret manager.
+3. Create a dedicated backend service and inject only that company's secret reference/value through the provider's secret mechanism.
+4. Deploy a pinned release artifact.
+5. Run company database migrations against that company's database.
+6. Verify backend health and database readiness.
+7. Persist the company-specific API URL and mark infrastructure/company active.
+8. On failure, mark the job retryable or permanent and leave the company inactive. Cleanup only resources tagged with the same company ID and provisioning operation ID.
+
+No provider adapter is implemented by this schema alone. Provider credentials, resource creation, and production provisioning must be implemented and tested separately.
