@@ -46,3 +46,23 @@ node --test control-plane/test/provisioning.test.mjs
 A production worker must still add transactional job claiming, persistent
 state updates, provider adapters, secret-manager integration, observability,
 and integration tests before it can provision any company infrastructure.
+
+## Provider-independent provisioning worker
+
+`src/workers/provision-company.mjs` implements the ordered orchestration through
+injected provider/repository ports. It creates the database first, stores its
+credential through a secret-manager port, creates a company-specific backend,
+deploys a pinned release, applies migrations, checks health, and only then
+marks the company active.
+
+This is intentionally not wired to Render, Neon, a real control-plane database,
+or a secret manager. Provider adapters must reconcile by stable idempotency keys,
+and repository methods must use transactions/optimistic locking. A failed job
+leaves the company inactive; automatic destructive cleanup is deliberately
+excluded.
+
+Run all isolated control-plane tests:
+
+```sh
+node --test control-plane/test/*.test.mjs
+```
